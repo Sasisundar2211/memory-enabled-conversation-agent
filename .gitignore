@@ -1,0 +1,10 @@
+# personal chat memories - never publish
+data/
+__pycache__/
+*.pyc
+.DS_Store
+# tool-generated folders (not part of the project)
+.claude-flow/
+.swarm/
+.memsearch/
+ruvector.db
