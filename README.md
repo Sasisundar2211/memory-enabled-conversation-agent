@@ -1356,5 +1356,5 @@ Here is the entire process, broken down:
 
 This **Trigger -> Manage -> Update -> Inject** cycle is what allows our agent to evolve from a generic tool into a personalized assistant.
 
-> You can [follow me on Medium](https://www.linkedin.com/in/sasi-sundar) if you find this article useful
+> You can [follow me on Linkedin](https://www.linkedin.com/in/sasi-sundar) if you find this article useful
 
