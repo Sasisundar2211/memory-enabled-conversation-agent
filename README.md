@@ -6,6 +6,8 @@
 
 This blog is created on top of [langgraph guide](https://langchain-ai.github.io/langgraph/tutorials/rag/langgraph_agentic_rag/).
 
+The [notebook implementation](code.ipynb) is included in this repository.
+
 An **agentic or RAG-based solution** typically relies on a **two-layer memory system** that allows an agent or LLM to both stay focused on the **current context** and **retain past experiences**.
 
 * **Short-term memory** manages immediate information within an active session or conversation.
@@ -14,7 +16,7 @@ An **agentic or RAG-based solution** typically relies on a **two-layer memory sy
 Together, these layers make the agent appear more coherent, context-aware, and intelligent. Let’s visualize where the **memory component** fits within a modern **AI architecture**
 
 ![Memory System in Agentic Architecture](https://cdn-images-1.medium.com/max/2600/1*W9xFA-p9sulzFjGi4Uodlw.png)
-*Memory System in Agentic Architecture (Created by Sasi sundar)*
+*Memory System in Agentic Architecture (Created by Sasi Sundar)*
 
 Let’s understand both of these memory layers:
 
