@@ -163,6 +163,23 @@ class Handler(BaseHTTPRequestHandler):
                 history = data.get("history") if isinstance(data.get("history"), list) else []
                 answer, learned = agent.reply(user, history, str(data.get("message") or ""))
                 self._send(200, {"answer": answer, "learned": learned})
+            elif path == "/api/auto":
+                message = str(data.get("message") or "")
+                history = data.get("history") if isinstance(data.get("history"), list) else []
+                modality = agent.route_intent(message)
+                if modality == "image":
+                    result = agent.generate_image(user, message)
+                    result["modality"] = "image"
+                    result["user"] = safe_user_id(user)
+                    self._send(200, result)
+                elif modality == "video":
+                    result = agent.generate_video(user, message)
+                    result["modality"] = "video"
+                    result["user"] = safe_user_id(user)
+                    self._send(200, result)
+                else:
+                    answer, learned = agent.reply(user, history, message)
+                    self._send(200, {"modality": "chat", "answer": answer, "learned": learned})
             elif path == "/api/forget":
                 agent.store.clear(user)
                 self._send(200, {"ok": True})

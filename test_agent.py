@@ -579,6 +579,46 @@ class WebRouteTests(unittest.TestCase):
         self.assertNotIn("Taylor", seen_enrich_prompts[0])
         self.assertNotIn("abc123.png", seen_enrich_prompts[0])
 
+    def test_auto_route_dispatches_all_modalities(self):
+        # Chat dispatch
+        status, raw, _ = self._request(
+            "POST",
+            "/api/auto",
+            {"user": "sasi", "history": [], "message": "What is my favorite sport?"},
+        )
+        self.assertEqual(status, 200)
+        chat_res = json.loads(raw.decode())
+        self.assertEqual(chat_res["modality"], "chat")
+        self.assertEqual(chat_res["answer"], "Hello Sasi!")
+        self.assertIn("learned", chat_res)
+
+        # Image dispatch
+        status, raw, _ = self._request(
+            "POST",
+            "/api/auto",
+            {"user": "sasi", "history": [], "message": "Generate an image of a snowy mountain"},
+        )
+        self.assertEqual(status, 200)
+        img_res = json.loads(raw.decode())
+        self.assertEqual(img_res["modality"], "image")
+        self.assertEqual(img_res["url"], "/media/test_img.png")
+        self.assertIn("enriched_prompt", img_res)
+        self.assertIn("used_memories", img_res)
+
+        # Video dispatch
+        status, raw, _ = self._request(
+            "POST",
+            "/api/auto",
+            {"user": "sasi", "history": [], "message": "Create a video of a calm ocean wave"},
+        )
+        self.assertEqual(status, 200)
+        vid_res = json.loads(raw.decode())
+        self.assertEqual(vid_res["modality"], "video")
+        self.assertEqual(vid_res["status"], "pending")
+        self.assertTrue(vid_res["job_id"].startswith("vid_"))
+        final = self._poll_video_job(vid_res["job_id"])
+        self.assertEqual(final["status"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,119 +5,1176 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Memory Agent</title>
 <style>
-  :root { --bg:#f6f5f2; --card:#fff; --ink:#1d1d1f; --muted:#6b6b70; --accent:#2f5d50; --line:#e4e2dc; }
-  * { box-sizing:border-box; }
-  body { margin:0; font:15px/1.5 system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--ink); }
-  .app { display:grid; grid-template-columns:1fr 300px; gap:16px; max-width:1100px; margin:0 auto; padding:16px; height:100vh; }
-  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; display:flex; flex-direction:column; min-height:0; }
-  header { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
-  header h1 { font-size:17px; margin:0 auto 0 0; }
-  #log { flex:1; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:10px; }
-  .msg { max-width:80%; padding:8px 12px; border-radius:10px; white-space:pre-wrap; }
-  .user { align-self:flex-end; background:var(--accent); color:#fff; }
-  .assistant { align-self:flex-start; background:#efeee9; }
-  .note { align-self:center; color:var(--muted); font-size:13px; }
-  .error { align-self:center; color:#a3261b; font-size:13px; }
-  form { display:flex; gap:8px; padding:12px; border-top:1px solid var(--line); }
-  input, button { font:inherit; padding:8px 12px; border-radius:8px; border:1px solid var(--line); }
-  #msg { flex:1; }
-  button { background:var(--accent); color:#fff; border:none; cursor:pointer; }
-  button:disabled { opacity:.5; cursor:wait; }
-  button.secondary { background:transparent; color:var(--accent); border:1px solid var(--accent); }
-  aside h2 { font-size:15px; margin:0; padding:12px 16px; border-bottom:1px solid var(--line); }
-  #memories { list-style:none; margin:0; padding:12px 16px; overflow-y:auto; flex:1; }
-  #memories li { padding:6px 0; border-bottom:1px solid var(--line); font-size:14px; }
-  aside .foot { padding:12px 16px; border-top:1px solid var(--line); color:var(--muted); font-size:12px; }
-  @media (max-width:760px) { .app { grid-template-columns:1fr; height:auto; } #log { min-height:50vh; } }
+  :root {
+    --bg: #ffffff;
+    --sidebar: #f7f7f8;
+    --surface: #ffffff;
+    --surface-muted: #f3f4f6;
+    --ink: #111827;
+    --muted: #6b7280;
+    --line: #e5e7eb;
+    --accent: #111827;
+    --accent-ink: #ffffff;
+    --emerald: #0f766e;
+    --emerald-bg: #f0fdfa;
+    --danger: #b91c1c;
+    --danger-bg: #fef2f2;
+    --radius: 12px;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 14.5px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+  }
+  .layout {
+    display: grid;
+    grid-template-columns: 290px 1fr;
+    height: 100vh;
+    overflow: hidden;
+  }
+  /* Left Sidebar */
+  .sidebar {
+    background: var(--sidebar);
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .sidebar-top {
+    padding: 14px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-weight: 650;
+    font-size: 14px;
+    letter-spacing: -0.01em;
+  }
+  .profile-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .profile-row label {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .profile-row input {
+    flex: 1;
+    min-width: 0;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--ink);
+    font: inherit;
+    font-size: 13px;
+  }
+  .btn-primary {
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 550;
+    cursor: pointer;
+    text-align: center;
+  }
+  .btn-primary:hover { opacity: 0.9; }
+  .sidebar-section {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .sidebar-section.chats {
+    flex: 1 1 44%;
+    border-bottom: 1px solid var(--line);
+  }
+  .sidebar-section.memories {
+    flex: 1 1 56%;
+  }
+  .section-head {
+    padding: 10px 14px 6px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .section-title {
+    font-size: 11.5px;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+  }
+  .btn-link {
+    background: none;
+    border: none;
+    padding: 2px 6px;
+    font: inherit;
+    font-size: 12px;
+    color: var(--danger);
+    cursor: pointer;
+    border-radius: 6px;
+  }
+  .btn-link:hover { background: var(--danger-bg); }
+  .scroll-list {
+    list-style: none;
+    margin: 0;
+    padding: 4px 10px 12px;
+    overflow-y: auto;
+    flex: 1;
+  }
+  .chat-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 13px;
+    color: var(--ink);
+    margin-bottom: 2px;
+  }
+  .chat-item:hover { background: #ececef; }
+  .chat-item.active {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    font-weight: 550;
+  }
+  .chat-item-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .icon-btn {
+    background: none;
+    border: none;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 2px 5px;
+    border-radius: 5px;
+    font-size: 13px;
+    line-height: 1;
+    flex-shrink: 0;
+  }
+  .icon-btn:hover { color: var(--danger); background: var(--danger-bg); }
+  .mem-item {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--line);
+    font-size: 12.5px;
+    line-height: 1.4;
+  }
+  .mem-item:last-child { border-bottom: none; }
+  .mem-text { flex: 1; min-width: 0; word-break: break-word; }
+  .empty-note {
+    padding: 10px 8px;
+    color: var(--muted);
+    font-size: 12.5px;
+  }
+  .sidebar-foot {
+    padding: 10px 14px;
+    border-top: 1px solid var(--line);
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  /* Main Area */
+  .main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg);
+  }
+  .topbar {
+    height: 52px;
+    padding: 0 20px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .menu-btn {
+    display: none;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 5px 9px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+    color: var(--ink);
+  }
+  .topbar-title {
+    font-size: 14.5px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .user-pill {
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--surface-muted);
+    border: 1px solid var(--line);
+    padding: 3px 10px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+
+  /* Unified Chat Stream */
+  .stream {
+    flex: 1;
+    overflow-y: auto;
+    padding: 24px 20px;
+  }
+  .stream-inner {
+    max-width: 780px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .welcome {
+    margin: 48px auto 12px;
+    text-align: center;
+    max-width: 500px;
+    color: var(--muted);
+  }
+  .welcome h2 {
+    margin: 0 0 8px;
+    font-size: 20px;
+    color: var(--ink);
+    font-weight: 650;
+  }
+  .msg-row {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .msg-row.user { align-items: flex-end; }
+  .msg-row.assistant { align-items: flex-start; }
+  .bubble {
+    max-width: 85%;
+    padding: 11px 15px;
+    border-radius: var(--radius);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .msg-row.user .bubble {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border-bottom-right-radius: 4px;
+  }
+  .msg-row.assistant .bubble {
+    background: var(--surface-muted);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-bottom-left-radius: 4px;
+  }
+  .learned-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .learned-badge {
+    font-size: 12px;
+    color: var(--emerald);
+    background: var(--emerald-bg);
+    border: 1px solid #ccfbf1;
+    padding: 2px 9px;
+    border-radius: 999px;
+  }
+  .note-line {
+    align-self: center;
+    font-size: 12.5px;
+    color: var(--muted);
+    padding: 4px 10px;
+  }
+  .error-line {
+    align-self: center;
+    font-size: 13px;
+    color: var(--danger);
+    background: var(--danger-bg);
+    border: 1px solid #fecaca;
+    padding: 6px 12px;
+    border-radius: 8px;
+  }
+
+  /* Media Cards + Memory Context Pill */
+  .media-card {
+    width: min(100%, 520px);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .media-head {
+    padding: 9px 12px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--muted);
+    background: var(--sidebar);
+  }
+  .media-kind {
+    font-weight: 600;
+    color: var(--ink);
+    text-transform: uppercase;
+    font-size: 11px;
+    letter-spacing: 0.04em;
+  }
+  .media-body {
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .media-body img,
+  .media-body video {
+    width: 100%;
+    max-height: 420px;
+    border-radius: 8px;
+    background: #000;
+    display: block;
+    object-fit: contain;
+  }
+  .media-body img { background: var(--surface-muted); }
+  .media-status {
+    padding: 18px 12px;
+    text-align: center;
+    font-size: 13px;
+    color: var(--muted);
+    background: var(--surface-muted);
+    border-radius: 8px;
+    border: 1px dashed var(--line);
+  }
+  .media-status.failed {
+    color: var(--danger);
+    background: var(--danger-bg);
+    border-color: #fecaca;
+  }
+  .media-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .download-link {
+    font-size: 12.5px;
+    font-weight: 550;
+    color: var(--ink);
+    text-decoration: none;
+    border: 1px solid var(--line);
+    padding: 4px 10px;
+    border-radius: 7px;
+    background: var(--surface);
+  }
+  .download-link:hover { background: var(--surface-muted); }
+
+  details.memory-context {
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--sidebar);
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+  details.memory-context summary {
+    cursor: pointer;
+    font-weight: 550;
+    color: var(--ink);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  details.memory-context summary::-webkit-details-marker { display: none; }
+  .pill-count {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--emerald);
+    background: var(--emerald-bg);
+    border: 1px solid #ccfbf1;
+    padding: 1px 8px;
+    border-radius: 999px;
+  }
+  .ctx-body {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .ctx-label {
+    font-size: 11px;
+    font-weight: 650;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+    color: var(--muted);
+  }
+  .ctx-prompt {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--ink);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .ctx-list {
+    margin: 0;
+    padding-left: 16px;
+    font-size: 12.5px;
+    color: var(--ink);
+  }
+
+  /* Bottom Composer */
+  .composer-wrap {
+    border-top: 1px solid var(--line);
+    padding: 12px 20px 16px;
+    background: var(--bg);
+    flex-shrink: 0;
+  }
+  .composer-box {
+    max-width: 780px;
+    margin: 0 auto;
+    border: 1px solid #d1d5db;
+    border-radius: 14px;
+    background: var(--surface);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .composer-box:focus-within {
+    border-color: var(--ink);
+  }
+  #msg {
+    width: 100%;
+    border: none;
+    outline: none;
+    resize: none;
+    font: inherit;
+    color: var(--ink);
+    background: transparent;
+    min-height: 24px;
+    max-height: 180px;
+    line-height: 1.5;
+  }
+  .composer-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .mode-group {
+    display: inline-flex;
+    background: var(--surface-muted);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .mode-btn {
+    background: transparent;
+    border: none;
+    padding: 4px 10px;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--muted);
+    cursor: pointer;
+  }
+  .mode-btn.active {
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: 600;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+  }
+  .composer-right {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .hint {
+    font-size: 11.5px;
+    color: var(--muted);
+  }
+  #send {
+    background: var(--accent);
+    color: var(--accent-ink);
+    border: none;
+    border-radius: 8px;
+    padding: 6px 14px;
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  #send:disabled { opacity: 0.45; cursor: wait; }
+
+  @media (max-width: 820px) {
+    .layout { grid-template-columns: 1fr; }
+    .sidebar {
+      position: fixed;
+      inset: 0 auto 0 0;
+      width: 290px;
+      z-index: 30;
+      transform: translateX(-100%);
+      transition: transform 0.18s ease;
+    }
+    .sidebar.open { transform: translateX(0); }
+    .menu-btn { display: inline-block; }
+    .hint { display: none; }
+  }
 </style>
 </head>
 <body>
-<div class="app">
-  <main class="card">
-    <header>
-      <h1>Memory-Enabled Conversation Agent</h1>
-      <label for="user">Name</label>
-      <input id="user" value="guest" size="10" autocomplete="off">
-      <button class="secondary" id="newchat" type="button">New chat</button>
-    </header>
-    <div id="log" aria-live="polite"></div>
-    <form id="form">
-      <label for="msg" hidden>Message</label>
-      <input id="msg" placeholder="Type a message… (try telling me your name or a hobby)" autocomplete="off">
-      <button id="send">Send</button>
-    </form>
-  </main>
-  <aside class="card">
-    <h2>Long-term memory</h2>
-    <ul id="memories"></ul>
-    <div class="foot">
-      <button class="secondary" id="forget" type="button">Forget everything</button>
-      <p id="model"></p>
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="sidebar-top">
+      <div class="brand">
+        <span>Memory Agent</span>
+        <button class="menu-btn" id="close-sidebar" type="button" aria-label="Close sidebar">Close</button>
+      </div>
+      <div class="profile-row">
+        <label for="user">Profile</label>
+        <input id="user" value="guest" autocomplete="off" spellcheck="false">
+      </div>
+      <button class="btn-primary" id="newchat" type="button">+ New Chat</button>
     </div>
+
+    <div class="sidebar-section chats">
+      <div class="section-head">
+        <span class="section-title">Conversations</span>
+      </div>
+      <ul class="scroll-list" id="conversations"></ul>
+    </div>
+
+    <div class="sidebar-section memories">
+      <div class="section-head">
+        <span class="section-title">Memory Inspector</span>
+        <button class="btn-link" id="forget" type="button">Clear All</button>
+      </div>
+      <ul class="scroll-list" id="memories"></ul>
+    </div>
+
+    <div class="sidebar-foot" id="model">Model: loading…</div>
   </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="menu-btn" id="open-sidebar" type="button">Menu</button>
+        <div class="topbar-title" id="chat-title">New Chat</div>
+      </div>
+      <span class="user-pill" id="user-pill">guest</span>
+    </header>
+
+    <div class="stream" id="stream">
+      <div class="stream-inner" id="log" aria-live="polite"></div>
+    </div>
+
+    <div class="composer-wrap">
+      <form class="composer-box" id="form">
+        <label for="msg" hidden>Message</label>
+        <textarea id="msg" rows="1" placeholder="Message, or ask to generate an image or video…"></textarea>
+        <div class="composer-bar">
+          <div class="mode-group" role="radiogroup" aria-label="Generation mode" id="modes">
+            <button type="button" class="mode-btn active" data-mode="auto">Auto</button>
+            <button type="button" class="mode-btn" data-mode="chat">Chat</button>
+            <button type="button" class="mode-btn" data-mode="image">Image</button>
+            <button type="button" class="mode-btn" data-mode="video">Video</button>
+          </div>
+          <div class="composer-right">
+            <span class="hint">Enter to send · Shift+Enter for newline</span>
+            <button id="send" type="submit">Send</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </main>
 </div>
+
 <script>
 const $ = id => document.getElementById(id);
-let history = [];  // short-term memory: this chat only
+let mode = "auto";
+let conversations = [];
+let activeChatId = null;
+const activePollers = new Map();
 
-function add(cls, text) {
-  const div = document.createElement("div");
-  div.className = "msg " + cls;
-  div.textContent = text;  // textContent: model output can never inject HTML
-  $("log").appendChild(div);
-  $("log").scrollTop = $("log").scrollHeight;
-  return div;
+function activeUser() {
+  return ($("user").value || "").trim() || "guest";
 }
 
-async function api(path, body) {
-  const res = await fetch(path, body ? { method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body) } : {});
+function storageKey(user) {
+  return "memory_agent_convos_" + user.toLowerCase();
+}
+
+function makeChat() {
+  return {
+    id: "chat_" + Date.now() + "_" + Math.random().toString(36).slice(2, 7),
+    title: "New Chat",
+    history: [],
+    items: []
+  };
+}
+
+function loadConversations() {
+  try {
+    const raw = localStorage.getItem(storageKey(activeUser()));
+    const parsed = raw ? JSON.parse(raw) : [];
+    conversations = Array.isArray(parsed) && parsed.length ? parsed : [makeChat()];
+  } catch {
+    conversations = [makeChat()];
+  }
+  activeChatId = conversations[0].id;
+}
+
+function saveConversations() {
+  try {
+    localStorage.setItem(storageKey(activeUser()), JSON.stringify(conversations));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function currentChat() {
+  let chat = conversations.find(c => c.id === activeChatId);
+  if (!chat) {
+    chat = makeChat();
+    conversations.unshift(chat);
+    activeChatId = chat.id;
+  }
+  return chat;
+}
+
+async function api(path, options) {
+  const res = await fetch(path, options || {});
   const data = await res.json().catch(() => ({ error: "Server sent an unreadable reply." }));
   if (!res.ok || data.error) throw new Error(data.error || "Request failed");
   return data;
 }
 
-async function loadMemories() {
-  try {
-    const data = await api("/api/memories?user=" + encodeURIComponent($("user").value));
-    $("memories").replaceChildren(...data.memories.map(m => {
-      const li = document.createElement("li"); li.textContent = m.text; return li;
-    }));
-    if (!data.memories.length) $("memories").innerHTML = "<li>Nothing yet.</li>";
-    $("model").textContent = "Model: " + data.model;
-  } catch (e) { add("error", "Could not load memories: " + e.message); }
+function postJson(path, body) {
+  return api(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  });
 }
 
-$("form").addEventListener("submit", async e => {
-  e.preventDefault();
+function renderSidebarChats() {
+  const ul = $("conversations");
+  ul.replaceChildren();
+  conversations.forEach(chat => {
+    const li = document.createElement("li");
+    li.className = "chat-item" + (chat.id === activeChatId ? " active" : "");
+    const titleSpan = document.createElement("span");
+    titleSpan.className = "chat-item-title";
+    titleSpan.textContent = chat.title || "New Chat";
+    li.appendChild(titleSpan);
+
+    if (conversations.length > 1) {
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "icon-btn";
+      del.title = "Delete conversation";
+      del.textContent = "×";
+      del.onclick = e => {
+        e.stopPropagation();
+        conversations = conversations.filter(c => c.id !== chat.id);
+        if (activeChatId === chat.id) activeChatId = conversations[0].id;
+        saveConversations();
+        renderSidebarChats();
+        renderStream();
+      };
+      li.appendChild(del);
+    }
+
+    li.onclick = () => {
+      activeChatId = chat.id;
+      $("sidebar").classList.remove("open");
+      renderSidebarChats();
+      renderStream();
+    };
+    ul.appendChild(li);
+  });
+}
+
+async function loadMemories() {
+  const user = activeUser();
+  $("user-pill").textContent = user;
+  try {
+    const data = await api("/api/memories?user=" + encodeURIComponent(user));
+    const ul = $("memories");
+    ul.replaceChildren();
+    if (!data.memories.length) {
+      const empty = document.createElement("li");
+      empty.className = "empty-note";
+      empty.textContent = "No long-term memories yet.";
+      ul.appendChild(empty);
+    } else {
+      data.memories.forEach(m => {
+        const li = document.createElement("li");
+        li.className = "mem-item";
+        const span = document.createElement("span");
+        span.className = "mem-text";
+        span.textContent = m.text;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "icon-btn";
+        del.title = "Delete memory";
+        del.textContent = "×";
+        del.onclick = async () => {
+          del.disabled = true;
+          try {
+            await api("/api/memories/" + encodeURIComponent(m.id) + "?user=" + encodeURIComponent(user), { method: "DELETE" });
+            loadMemories();
+          } catch (err) {
+            appendTransientNote("error-line", err.message);
+            del.disabled = false;
+          }
+        };
+        li.append(span, del);
+        ul.appendChild(li);
+      });
+    }
+    $("model").textContent = "Model: " + data.model;
+  } catch (e) {
+    appendTransientNote("error-line", "Could not load memories: " + e.message);
+  }
+}
+
+function buildMemoryContext(usedMemories, enrichedPrompt) {
+  const details = document.createElement("details");
+  details.className = "memory-context";
+
+  const summary = document.createElement("summary");
+  const label = document.createElement("span");
+  label.textContent = "Memory Context";
+  const count = document.createElement("span");
+  count.className = "pill-count";
+  const list = Array.isArray(usedMemories) ? usedMemories : [];
+  count.textContent = list.length + (list.length === 1 ? " memory" : " memories");
+  summary.append(label, count);
+
+  const body = document.createElement("div");
+  body.className = "ctx-body";
+
+  const pLabel = document.createElement("div");
+  pLabel.className = "ctx-label";
+  pLabel.textContent = "Enriched Prompt";
+  const pText = document.createElement("p");
+  pText.className = "ctx-prompt";
+  pText.textContent = enrichedPrompt || "(unchanged)";
+  body.append(pLabel, pText);
+
+  const mLabel = document.createElement("div");
+  mLabel.className = "ctx-label";
+  mLabel.textContent = "Injected Memories";
+  body.appendChild(mLabel);
+
+  if (list.length) {
+    const ul = document.createElement("ul");
+    ul.className = "ctx-list";
+    list.forEach(text => {
+      const li = document.createElement("li");
+      li.textContent = text;
+      ul.appendChild(li);
+    });
+    body.appendChild(ul);
+  } else {
+    const none = document.createElement("p");
+    none.className = "ctx-prompt";
+    none.textContent = "None applied for this prompt.";
+    body.appendChild(none);
+  }
+
+  details.append(summary, body);
+  return details;
+}
+
+function renderItem(item) {
+  if (item.type === "user" || item.type === "assistant") {
+    const row = document.createElement("div");
+    row.className = "msg-row " + item.type;
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.textContent = item.text;
+    row.appendChild(bubble);
+
+    if (item.type === "assistant" && Array.isArray(item.learned) && item.learned.length) {
+      const lrow = document.createElement("div");
+      lrow.className = "learned-row";
+      item.learned.forEach(fact => {
+        const b = document.createElement("span");
+        b.className = "learned-badge";
+        b.textContent = "Remembered: " + fact;
+        lrow.appendChild(b);
+      });
+      row.appendChild(lrow);
+    }
+    return row;
+  }
+
+  if (item.type === "image") {
+    const row = document.createElement("div");
+    row.className = "msg-row assistant";
+    const card = document.createElement("div");
+    card.className = "media-card";
+
+    const head = document.createElement("div");
+    head.className = "media-head";
+    const kind = document.createElement("span");
+    kind.className = "media-kind";
+    kind.textContent = "Image";
+    const rawSpan = document.createElement("span");
+    rawSpan.textContent = item.raw_prompt || "";
+    head.append(kind, rawSpan);
+
+    const body = document.createElement("div");
+    body.className = "media-body";
+    const img = document.createElement("img");
+    img.src = item.url;
+    img.alt = item.raw_prompt || "Generated image";
+    body.appendChild(img);
+
+    const actions = document.createElement("div");
+    actions.className = "media-actions";
+    const dl = document.createElement("a");
+    dl.className = "download-link";
+    dl.href = item.url;
+    dl.download = item.filename || "image.png";
+    dl.textContent = "Download image";
+    actions.appendChild(dl);
+    body.appendChild(actions);
+
+    body.appendChild(buildMemoryContext(item.used_memories, item.enriched_prompt));
+    card.append(head, body);
+    row.appendChild(card);
+    return row;
+  }
+
+  if (item.type === "video") {
+    const row = document.createElement("div");
+    row.className = "msg-row assistant";
+    const card = document.createElement("div");
+    card.className = "media-card";
+    card.dataset.jobId = item.job_id || "";
+
+    const head = document.createElement("div");
+    head.className = "media-head";
+    const kind = document.createElement("span");
+    kind.className = "media-kind";
+    kind.textContent = "Video";
+    const statusSpan = document.createElement("span");
+    statusSpan.textContent = item.status === "completed" ? "Ready" : (item.status === "failed" ? "Failed" : "Status: " + (item.status || "pending"));
+    head.append(kind, statusSpan);
+
+    const body = document.createElement("div");
+    body.className = "media-body";
+
+    if (item.status === "completed" && item.url) {
+      const video = document.createElement("video");
+      video.controls = true;
+      video.playsInline = true;
+      video.setAttribute("playsinline", "");
+      video.preload = "metadata";
+      video.src = item.url;
+      body.appendChild(video);
+
+      const actions = document.createElement("div");
+      actions.className = "media-actions";
+      const dl = document.createElement("a");
+      dl.className = "download-link";
+      dl.href = item.url;
+      dl.download = item.filename || "video.mp4";
+      dl.textContent = "Download MP4";
+      actions.appendChild(dl);
+      body.appendChild(actions);
+    } else if (item.status === "failed") {
+      const failBox = document.createElement("div");
+      failBox.className = "media-status failed";
+      failBox.textContent = "Video generation failed: " + (item.error || "Unknown error");
+      body.appendChild(failBox);
+    } else {
+      const waitBox = document.createElement("div");
+      waitBox.className = "media-status";
+      waitBox.textContent = "Generating video (" + (item.status || "pending") + ")… polling every 3s";
+      body.appendChild(waitBox);
+    }
+
+    body.appendChild(buildMemoryContext(item.used_memories, item.enriched_prompt));
+    card.append(head, body);
+    row.appendChild(card);
+    return row;
+  }
+
+  const note = document.createElement("div");
+  note.className = item.type === "error" ? "error-line" : "note-line";
+  note.textContent = item.text || "";
+  return note;
+}
+
+function scrollStream() {
+  const stream = $("stream");
+  stream.scrollTop = stream.scrollHeight;
+}
+
+function appendTransientNote(cls, text) {
+  const div = document.createElement("div");
+  div.className = cls;
+  div.textContent = text;
+  $("log").appendChild(div);
+  scrollStream();
+  return div;
+}
+
+function renderStream() {
+  const chat = currentChat();
+  $("chat-title").textContent = chat.title || "New Chat";
+  const log = $("log");
+  log.replaceChildren();
+
+  if (!chat.items.length) {
+    const welcome = document.createElement("div");
+    welcome.className = "welcome";
+    const h2 = document.createElement("h2");
+    h2.textContent = "Memory-Enabled Assistant";
+    const p = document.createElement("p");
+    p.textContent = "Share preferences, chat naturally, or generate images and videos enriched with your long-term memory.";
+    welcome.append(h2, p);
+    log.appendChild(welcome);
+    return;
+  }
+
+  chat.items.forEach(item => {
+    log.appendChild(renderItem(item));
+    if (item.type === "video" && item.job_id && (item.status === "pending" || item.status === "running")) {
+      startVideoPolling(chat.id, item.job_id);
+    }
+  });
+  scrollStream();
+}
+
+function startVideoPolling(chatId, jobId) {
+  if (!jobId || activePollers.has(jobId)) return;
+  const poll = async () => {
+    try {
+      const job = await api("/api/video/" + encodeURIComponent(jobId));
+      const chat = conversations.find(c => c.id === chatId);
+      const item = chat && chat.items.find(i => i.type === "video" && i.job_id === jobId);
+      if (item) {
+        item.status = job.status;
+        item.url = job.url;
+        item.filename = job.filename;
+        item.error = job.error;
+        saveConversations();
+        if (chatId === activeChatId) renderStream();
+      }
+      if (job.status === "completed" || job.status === "failed") {
+        activePollers.delete(jobId);
+        if (job.status === "completed") loadMemories();
+        return;
+      }
+    } catch {
+      // keep polling if transient error occurs
+    }
+    const timer = setTimeout(poll, 3000);
+    activePollers.set(jobId, timer);
+  };
+  const timer = setTimeout(poll, 3000);
+  activePollers.set(jobId, timer);
+}
+
+function handleResponse(chat, data, userText, requestedMode) {
+  const resolved = data.modality || (requestedMode === "auto" ? "chat" : requestedMode);
+
+  if (resolved === "image") {
+    chat.items.push({
+      type: "image",
+      url: data.url,
+      filename: data.filename,
+      raw_prompt: data.raw_prompt,
+      enriched_prompt: data.enriched_prompt,
+      used_memories: data.used_memories || []
+    });
+    if (Array.isArray(data.learned) && data.learned.length) loadMemories();
+  } else if (resolved === "video") {
+    chat.items.push({
+      type: "video",
+      job_id: data.job_id,
+      status: data.status || "pending",
+      url: data.url || null,
+      filename: data.filename || null,
+      error: data.error || null,
+      raw_prompt: data.raw_prompt,
+      enriched_prompt: data.enriched_prompt,
+      used_memories: data.used_memories || []
+    });
+    if (Array.isArray(data.learned) && data.learned.length) loadMemories();
+    startVideoPolling(chat.id, data.job_id);
+  } else {
+    chat.items.push({
+      type: "assistant",
+      text: data.answer,
+      learned: data.learned || []
+    });
+    chat.history.push(
+      { role: "user", content: userText },
+      { role: "assistant", content: data.answer }
+    );
+    if (Array.isArray(data.learned) && data.learned.length) loadMemories();
+  }
+}
+
+async function submitMessage() {
   const message = $("msg").value.trim();
   if (!message) return;
+
+  const chat = currentChat();
+  if (!chat.items.length || chat.title === "New Chat") {
+    chat.title = message.slice(0, 40);
+  }
+
   $("msg").value = "";
-  add("user", message);
-  const thinking = add("note", "Thinking…");
+  $("msg").style.height = "auto";
+  chat.items.push({ type: "user", text: message });
+  saveConversations();
+  renderSidebarChats();
+  renderStream();
+
+  const statusText = mode === "image" ? "Generating image…" : (mode === "video" ? "Submitting video job…" : "Thinking…");
+  const pendingNote = appendTransientNote("note-line", statusText);
   $("send").disabled = true;
+
   try {
-    const data = await api("/api/chat", { user:$("user").value, history, message });
-    thinking.remove();
-    add("assistant", data.answer);
-    data.learned.forEach(f => add("note", "Remembered: " + f));
-    history.push({ role:"user", content:message }, { role:"assistant", content:data.answer });
-    if (data.learned.length) loadMemories();
+    const user = activeUser();
+    let data;
+    if (mode === "auto") {
+      data = await postJson("/api/auto", { user, history: chat.history, message });
+    } else if (mode === "image") {
+      data = await postJson("/api/image", { user, prompt: message });
+    } else if (mode === "video") {
+      data = await postJson("/api/video", { user, prompt: message });
+    } else {
+      data = await postJson("/api/chat", { user, history: chat.history, message });
+    }
+    pendingNote.remove();
+    handleResponse(chat, data, message, mode);
+    saveConversations();
+    renderStream();
   } catch (err) {
-    thinking.remove();
-    add("error", err.message === "Failed to fetch" ? "Cannot reach the server. Is web.py still running?" : err.message);
+    pendingNote.remove();
+    const msg = err.message === "Failed to fetch" ? "Cannot reach the server. Is web.py still running?" : err.message;
+    chat.items.push({ type: "error", text: msg });
+    saveConversations();
+    renderStream();
   } finally {
     $("send").disabled = false;
     $("msg").focus();
   }
+}
+
+$("form").addEventListener("submit", e => {
+  e.preventDefault();
+  submitMessage();
 });
 
-$("newchat").onclick = () => { history = []; $("log").replaceChildren(); add("note", "New chat started — short-term memory cleared, long-term memory kept."); };
-$("user").onchange = () => { $("newchat").onclick(); loadMemories(); };
-$("forget").onclick = async () => {
-  if (!confirm("Delete all long-term memories for " + $("user").value + "?")) return;
-  try { await api("/api/forget", { user:$("user").value }); loadMemories(); }
-  catch (e) { add("error", e.message); }
+$("msg").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    submitMessage();
+  }
+});
+
+$("msg").addEventListener("input", () => {
+  const el = $("msg");
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 180) + "px";
+});
+
+$("modes").addEventListener("click", e => {
+  const btn = e.target.closest(".mode-btn");
+  if (!btn) return;
+  mode = btn.dataset.mode;
+  document.querySelectorAll(".mode-btn").forEach(b => b.classList.toggle("active", b === btn));
+  $("msg").focus();
+});
+
+$("newchat").onclick = () => {
+  const chat = makeChat();
+  conversations.unshift(chat);
+  activeChatId = chat.id;
+  saveConversations();
+  renderSidebarChats();
+  renderStream();
+  $("sidebar").classList.remove("open");
+  $("msg").focus();
 };
+
+$("user").onchange = () => {
+  loadConversations();
+  renderSidebarChats();
+  renderStream();
+  loadMemories();
+};
+
+$("forget").onclick = async () => {
+  const user = activeUser();
+  if (!confirm("Delete all long-term memories for " + user + "?")) return;
+  try {
+    await postJson("/api/forget", { user });
+    loadMemories();
+  } catch (e) {
+    appendTransientNote("error-line", e.message);
+  }
+};
+
+$("open-sidebar").onclick = () => $("sidebar").classList.add("open");
+$("close-sidebar").onclick = () => $("sidebar").classList.remove("open");
+
+loadConversations();
+renderSidebarChats();
+renderStream();
 loadMemories();
 </script>
 </body>
