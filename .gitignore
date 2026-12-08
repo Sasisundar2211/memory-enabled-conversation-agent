@@ -1,5 +1,6 @@
 # personal chat memories - never publish
 data/
+.env
 __pycache__/
 *.pyc
 .DS_Store

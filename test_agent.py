@@ -1,9 +1,12 @@
-"""Self-checks. Run:  python3 -m unittest -v   (no Ollama needed - uses a fake model)"""
+"""Self-checks. Run:  python3 -m unittest -v   (no Ollama or Cloudflare needed - uses fake providers)"""
+import io
+import json
 import os
 import tempfile
 import unittest
 
-from agent import Agent, AgentError, MemoryStore, parse_fact_list, safe_user_id
+import web
+from agent import Agent, AgentError, MemoryStore, load_env, parse_fact_list, safe_user_id
 
 
 def fake_llm(messages):
@@ -69,6 +72,250 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(parse_fact_list('[1, "ok fact", ""]'), ["ok fact"])
         self.assertEqual(safe_user_id("../../etc/passwd"), "______etc_passwd")
         self.assertEqual(safe_user_id(""), "guest")
+
+    def test_parse_llama_style_variations(self):
+        # Markdown bullets with preamble
+        bullets = "Here are the extracted facts:\n- The user likes jazz.\n* The user lives in Austin.\n"
+        self.assertEqual(
+            parse_fact_list(bullets),
+            ["The user likes jazz.", "The user lives in Austin."],
+        )
+        # Numbered lines with preamble
+        numbered = "Sure!\n1. The user's name is Taylor.\n2) The user enjoys hiking."
+        self.assertEqual(
+            parse_fact_list(numbered),
+            ["The user's name is Taylor.", "The user enjoys hiking."],
+        )
+        # JSON array inside markdown code fence with preamble
+        fenced = 'Sure, here is the JSON:\n```json\n["The user plays piano."]\n```'
+        self.assertEqual(parse_fact_list(fenced), ["The user plays piano."])
+
+    def test_memory_store_delete(self):
+        self.store.add("sasi", ["The user likes tea.", "The user likes chess."])
+        memories = self.store.load("sasi")
+        self.assertEqual(len(memories), 2)
+        target_id = memories[0]["id"]
+        self.assertTrue(self.store.delete("sasi", target_id))
+        self.assertFalse(self.store.delete("sasi", target_id))
+        self.assertFalse(self.store.delete("other", memories[1]["id"]))
+        remaining = self.store.load("sasi")
+        self.assertEqual(len(remaining), 1)
+        self.assertEqual(remaining[0]["text"], "The user likes chess.")
+
+    def test_load_env(self):
+        env_path = os.path.join(self.tmp.name, ".env")
+        with open(env_path, "w", encoding="utf-8") as f:
+            f.write('# comment\nTEST_LOAD_ENV_A="hello"\nTEST_LOAD_ENV_B=world\n')
+        os.environ.pop("TEST_LOAD_ENV_A", None)
+        os.environ["TEST_LOAD_ENV_B"] = "keep_existing"
+        try:
+            load_env(env_path)
+            self.assertEqual(os.environ.get("TEST_LOAD_ENV_A"), "hello")
+            self.assertEqual(os.environ.get("TEST_LOAD_ENV_B"), "keep_existing")
+        finally:
+            os.environ.pop("TEST_LOAD_ENV_A", None)
+            os.environ.pop("TEST_LOAD_ENV_B", None)
+
+
+class _FakeHandler(web.Handler):
+    def __init__(self, method, path, body=None, headers=None):
+        self.command = method
+        self.path = path
+        self.request_version = "HTTP/1.1"
+        raw_body = json.dumps(body).encode() if body is not None else b""
+        self.rfile = io.BytesIO(raw_body)
+        self.wfile = io.BytesIO()
+        self.headers = dict(headers or {})
+        if body is not None:
+            self.headers.setdefault("Content-Length", str(len(raw_body)))
+        self.response_status = None
+        self.response_headers = {}
+
+    def send_response(self, code, message=None):
+        self.response_status = code
+
+    def send_header(self, keyword, value):
+        self.response_headers[keyword] = value
+
+    def end_headers(self):
+        pass
+
+    def log_error(self, fmt, *args):
+        pass
+
+
+class WebRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.media_dir = os.path.join(self.tmp.name, "media")
+        os.makedirs(self.media_dir, exist_ok=True)
+        self.orig_agent = web.agent
+
+        def fake_image_gen(prompt, media_dir=self.media_dir):
+            filename = "test_img.png"
+            with open(os.path.join(media_dir, filename), "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\nfake")
+            return filename
+
+        web.agent = Agent(
+            store=MemoryStore(self.tmp.name),
+            llm=fake_llm,
+            image_gen=fake_image_gen,
+            media_dir=self.media_dir,
+        )
+
+    def tearDown(self):
+        web.agent = self.orig_agent
+        self.tmp.cleanup()
+
+    def _request(self, method, path, body=None, headers=None):
+        h = _FakeHandler(method, path, body, headers=headers)
+        getattr(h, f"do_{method}")()
+        return h.response_status, h.wfile.getvalue(), h.response_headers
+
+    def test_chat_delete_memory_and_forget_routes(self):
+        status, raw, _ = self._request("POST", "/api/chat", {"user": "sasi", "history": [], "message": "hi"})
+        self.assertEqual(status, 200)
+        chat_data = json.loads(raw.decode())
+        self.assertEqual(chat_data["answer"], "Hello Sasi!")
+        self.assertEqual(len(chat_data["learned"]), 2)
+
+        status, raw, _ = self._request("GET", "/api/memories?user=sasi")
+        self.assertEqual(status, 200)
+        memories = json.loads(raw.decode())["memories"]
+        self.assertEqual(len(memories), 2)
+
+        mem_id = memories[0]["id"]
+        status, raw, _ = self._request("DELETE", f"/api/memories/{mem_id}?user=sasi")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw.decode())["deleted"], mem_id)
+
+        status, _, _ = self._request("DELETE", f"/api/memories/{mem_id}?user=sasi")
+        self.assertEqual(status, 404)
+
+        status, raw, _ = self._request("POST", "/api/forget", {"user": "sasi"})
+        self.assertEqual(status, 200)
+        status, raw, _ = self._request("GET", "/api/memories?user=sasi")
+        self.assertEqual(json.loads(raw.decode())["memories"], [])
+
+    def test_image_media_and_video_routes(self):
+        status, raw, _ = self._request("POST", "/api/image", {"user": "sasi", "prompt": "a sunset"})
+        self.assertEqual(status, 200)
+        img_data = json.loads(raw.decode())
+        self.assertEqual(img_data["url"], "/media/test_img.png")
+
+        status, raw, headers = self._request("GET", img_data["url"])
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Type"), "image/png")
+        self.assertTrue(raw.startswith(b"\x89PNG"))
+
+        status, _, _ = self._request("GET", "/media/missing.png")
+        self.assertEqual(status, 404)
+
+        status, raw, _ = self._request("POST", "/api/video", {"user": "sasi", "prompt": "a wave"})
+        self.assertEqual(status, 200)
+        vid_data = json.loads(raw.decode())
+        self.assertEqual(vid_data["status"], "pending")
+        self.assertTrue(vid_data["job_id"].startswith("vid_"))
+        self.assertEqual(vid_data["raw_prompt"], "a wave")
+        self.assertIn("enriched_prompt", vid_data)
+        self.assertIn("used_memories", vid_data)
+
+    def test_chat_visual_preference_enriches_image_prompt(self):
+        seen_prompts = []
+
+        def smart_llm(messages):
+            last = messages[-1]["content"]
+            if "JSON array" in last:
+                if "cyberpunk neon" in last:
+                    return '["The user loves cyberpunk neon watercolor style."]'
+                return "[]"
+            if "Known user memories:" in last:
+                return "a cozy cat in cyberpunk neon watercolor style"
+            return "Got it, I will remember your style!"
+
+        def capture_image_gen(prompt, media_dir=self.media_dir):
+            seen_prompts.append(prompt)
+            filename = "enriched.png"
+            with open(os.path.join(media_dir, filename), "wb") as f:
+                f.write(b"\x89PNG\r\n\x1a\nfake")
+            return filename
+
+        web.agent = Agent(
+            store=MemoryStore(self.tmp.name),
+            llm=smart_llm,
+            image_gen=capture_image_gen,
+            media_dir=self.media_dir,
+        )
+
+        status, raw, _ = self._request(
+            "POST",
+            "/api/chat",
+            {"user": "maya", "history": [], "message": "I love cyberpunk neon watercolor style."},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            json.loads(raw.decode())["learned"],
+            ["The user loves cyberpunk neon watercolor style."],
+        )
+
+        status, raw, _ = self._request(
+            "POST",
+            "/api/image",
+            {"user": "maya", "prompt": "a cozy cat"},
+        )
+        self.assertEqual(status, 200)
+        img_data = json.loads(raw.decode())
+        self.assertEqual(img_data["raw_prompt"], "a cozy cat")
+        self.assertEqual(img_data["enriched_prompt"], "a cozy cat in cyberpunk neon watercolor style")
+        self.assertEqual(
+            img_data["used_memories"],
+            ["The user loves cyberpunk neon watercolor style."],
+        )
+        self.assertEqual(seen_prompts, ["a cozy cat in cyberpunk neon watercolor style"])
+
+        memories = web.agent.store.load("maya")
+        self.assertTrue(any("enriched.png" in m["text"] for m in memories))
+
+    def test_route_intent(self):
+        self.assertEqual(web.agent.route_intent("What is my favorite color?"), "chat")
+        self.assertEqual(web.agent.route_intent("Explain how memory works."), "chat")
+        self.assertEqual(web.agent.route_intent("Generate an image of a red fox"), "image")
+        self.assertEqual(web.agent.route_intent("Draw a cozy cabin in the woods"), "image")
+        self.assertEqual(web.agent.route_intent("Create a video of ocean waves at sunset"), "video")
+        self.assertEqual(web.agent.route_intent("Animate a rocket launching into space"), "video")
+
+    def test_media_head_and_range_requests(self):
+        payload = b"\x89PNG\r\n\x1a\n0123456789"
+        with open(os.path.join(self.media_dir, "clip.png"), "wb") as f:
+            f.write(payload)
+
+        status, body, headers = self._request("HEAD", "/media/clip.png")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, b"")
+        self.assertEqual(headers.get("Accept-Ranges"), "bytes")
+        self.assertEqual(headers.get("Content-Length"), str(len(payload)))
+        self.assertEqual(headers.get("Content-Type"), "image/png")
+
+        status, body, headers = self._request("GET", "/media/clip.png", headers={"Range": "bytes=0-3"})
+        self.assertEqual(status, 206)
+        self.assertEqual(body, payload[:4])
+        self.assertEqual(headers.get("Accept-Ranges"), "bytes")
+        self.assertEqual(headers.get("Content-Range"), f"bytes 0-3/{len(payload)}")
+        self.assertEqual(headers.get("Content-Length"), "4")
+
+        status, body, headers = self._request("GET", "/media/clip.png", headers={"Range": "bytes=8-"})
+        self.assertEqual(status, 206)
+        self.assertEqual(body, payload[8:])
+        self.assertEqual(headers.get("Content-Range"), f"bytes 8-{len(payload) - 1}/{len(payload)}")
+
+        status, body, headers = self._request("GET", "/media/clip.png", headers={"Range": "bytes=-4"})
+        self.assertEqual(status, 206)
+        self.assertEqual(body, payload[-4:])
+
+        status, _, headers = self._request("GET", "/media/clip.png", headers={"Range": "bytes=999-1005"})
+        self.assertEqual(status, 416)
+        self.assertEqual(headers.get("Content-Range"), f"bytes */{len(payload)}")
 
 
 if __name__ == "__main__":
