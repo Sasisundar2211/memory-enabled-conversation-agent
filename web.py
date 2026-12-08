@@ -139,6 +139,16 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/memories":
             user = parse_qs(urlparse(self.path).query).get("user", [""])[0]
             self._send(200, {"memories": agent.store.load(user), "model": MODEL})
+        elif path.startswith("/api/video/"):
+            job_id = unquote(path[len("/api/video/"):]).strip("/")
+            if not job_id or "/" in job_id:
+                self._send(404, {"error": "Not found"})
+                return
+            job = agent.get_video_job(job_id)
+            if job is None:
+                self._send(404, {"error": "Video job not found."})
+                return
+            self._send(200, job)
         elif path.startswith("/media/"):
             self._serve_media(path, head_only=False)
         else:

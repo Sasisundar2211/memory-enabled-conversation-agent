@@ -57,6 +57,8 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("MODEL", "qwen3.5:2b")
 CF_MODEL = os.environ.get("CF_MODEL", "@cf/meta/llama-3.1-8b-instruct")
 CF_IMAGE_MODEL = os.environ.get("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
+HF_VIDEO_SPACE_URL = os.environ.get("HF_VIDEO_SPACE_URL", "https://lightricks-ltx-video-distilled.hf.space")
+HF_VIDEO_API_NAME = os.environ.get("HF_VIDEO_API_NAME", "")
 
 
 def is_cloudflare_active():
@@ -231,14 +233,292 @@ def cloudflare_generate_image(prompt, media_dir=MEDIA_DIR, timeout=120):
     if not image_bytes:
         raise AgentError("Cloudflare image API returned empty image data.")
 
-    ext = _detect_image_ext(image_bytes)
+    return _save_media_atomic(media_dir, _detect_image_ext(image_bytes), image_bytes)
+
+
+def _save_media_atomic(media_dir, ext, data_bytes):
+    """Atomically write media bytes to a unique file in media_dir and return the filename."""
     os.makedirs(media_dir, exist_ok=True)
-    filename = f"{uuid.uuid4().hex}.{ext}"
+    filename = f"{uuid.uuid4().hex}.{ext.lstrip('.')}"
     fd, tmp = tempfile.mkstemp(dir=media_dir, suffix=".tmp")
-    with os.fdopen(fd, "wb") as f:
-        f.write(image_bytes)
-    os.replace(tmp, os.path.join(media_dir, filename))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data_bytes)
+        os.replace(tmp, os.path.join(media_dir, filename))
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return filename
+
+
+def _is_demo_fallback_enabled():
+    return os.environ.get("DEMO_FALLBACK", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _find_cached_demo_mp4(media_dir):
+    """Return the newest cached .mp4 filename in media_dir, or None."""
+    try:
+        candidates = [
+            f for f in os.listdir(media_dir)
+            if f.lower().endswith(".mp4") and os.path.isfile(os.path.join(media_dir, f))
+        ]
+    except OSError:
+        return None
+    if not candidates:
+        return None
+    candidates.sort(key=lambda name: os.path.getmtime(os.path.join(media_dir, name)), reverse=True)
+    return candidates[0]
+
+
+def _hf_headers(extra=None):
+    headers = dict(extra or {})
+    token = os.environ.get("HF_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _gradio_fetch_info(space_url, timeout=30):
+    """Fetch /gradio_api/info from a Hugging Face Space, returning a dict or None."""
+    req = urllib.request.Request(f"{space_url}/gradio_api/info", headers=_hf_headers())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode())
+    except Exception:
+        return None
+
+
+def _gradio_resolve_call(space_url, prompt, api_name="", timeout=30):
+    """Determine endpoint name and positional arguments using /gradio_api/info when available."""
+    chosen = (api_name or "").strip().lstrip("/")
+    info = _gradio_fetch_info(space_url, timeout=timeout)
+    endpoints = (info or {}).get("named_endpoints") or {}
+    if not chosen:
+        if "/generate_video" in endpoints:
+            chosen = "generate_video"
+        elif "/predict" in endpoints:
+            chosen = "predict"
+        elif endpoints:
+            chosen = next(iter(endpoints)).lstrip("/")
+        else:
+            chosen = "generate_video"
+
+    ep_meta = endpoints.get(f"/{chosen}") or endpoints.get(chosen) or {}
+    params = ep_meta.get("parameters") if isinstance(ep_meta, dict) else None
+    if not isinstance(params, list) or not params:
+        return chosen, [prompt]
+
+    args = []
+    prompt_placed = False
+    for p in params:
+        name = str(p.get("parameter_name") or p.get("label") or "").lower()
+        if not prompt_placed and ("prompt" in name or name in ("text", "input")):
+            args.append(prompt)
+            prompt_placed = True
+        elif p.get("parameter_has_default"):
+            args.append(p.get("parameter_default"))
+        elif not prompt_placed and "str" in str(p.get("python_type", {}).get("type", "")).lower():
+            args.append(prompt)
+            prompt_placed = True
+        else:
+            args.append(p.get("parameter_default"))
+    if not prompt_placed:
+        args[0] = prompt
+    return chosen, args
+
+
+def _extract_gradio_video_url(payload, space_url):
+    """Extract a downloadable video URL from a Gradio SSE 'complete' data payload."""
+    def _walk(node):
+        if isinstance(node, dict):
+            if "video" in node:
+                found = _walk(node["video"])
+                if found:
+                    return found
+            if isinstance(node.get("url"), str) and node["url"].strip():
+                return node["url"].strip()
+            if isinstance(node.get("path"), str) and node["path"].strip():
+                path = node["path"].strip().lstrip("/")
+                return f"{space_url}/gradio_api/file={path}"
+            for v in node.values():
+                found = _walk(v)
+                if found:
+                    return found
+        elif isinstance(node, list):
+            for item in node:
+                found = _walk(item)
+                if found:
+                    return found
+        elif isinstance(node, str) and (node.startswith("http://") or node.startswith("https://")):
+            return node
+        return None
+
+    return _walk(payload)
+
+
+def _read_gradio_sse_result(resp, space_url):
+    """Read a Gradio SSE stream until 'complete' or 'error' and return the video URL."""
+    event_name = None
+    data_lines = []
+
+    def _process_event(ev, lines):
+        if not ev or not lines:
+            return None
+        raw_data = "\n".join(lines).strip()
+        if ev == "error":
+            raise AgentError(f"Video generation error: {raw_data[:200] or 'ZeroGPU or Space failure'}")
+        if ev == "complete":
+            try:
+                parsed = json.loads(raw_data)
+            except ValueError:
+                raise AgentError("Video Space returned invalid JSON in SSE complete event.")
+            video_url = _extract_gradio_video_url(parsed, space_url)
+            if not video_url:
+                raise AgentError("Video Space completed without a downloadable video URL.")
+            return video_url
+        return None
+
+    for raw_line in resp:
+        line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+        if line == "":
+            url = _process_event(event_name, data_lines)
+            if url:
+                return url
+            event_name = None
+            data_lines = []
+        elif line.startswith("event:"):
+            event_name = line[6:].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].lstrip())
+
+    url = _process_event(event_name, data_lines)
+    if url:
+        return url
+    raise AgentError("Video Space stream ended without a completed video.")
+
+
+def huggingface_generate_video(prompt, media_dir=MEDIA_DIR, timeout=300):
+    """Generate an MP4 via a Hugging Face Gradio Space and save it atomically under media_dir."""
+    space_url = (os.environ.get("HF_VIDEO_SPACE_URL") or HF_VIDEO_SPACE_URL).strip().rstrip("/")
+    api_name = (os.environ.get("HF_VIDEO_API_NAME") or HF_VIDEO_API_NAME).strip()
+    if not space_url:
+        raise AgentError("HF_VIDEO_SPACE_URL is not configured.")
+
+    endpoint, args = _gradio_resolve_call(space_url, prompt, api_name=api_name, timeout=min(timeout, 30))
+    call_url = f"{space_url}/gradio_api/call/{endpoint}"
+    req = urllib.request.Request(
+        call_url,
+        data=json.dumps({"data": args}).encode(),
+        headers=_hf_headers({"Content-Type": "application/json"}),
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=min(timeout, 60)) as resp:
+            call_data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        raise AgentError(f"Video Space call failed ({e.code}): {detail[:200]}")
+    except socket.timeout:
+        raise AgentError("Video generation call timed out.")
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, socket.timeout):
+            raise AgentError("Video generation call timed out.")
+        raise AgentError(f"Cannot reach Hugging Face Video Space: {e.reason}")
+    except (ConnectionError, OSError, ValueError) as e:
+        raise AgentError(f"Video Space call error: {e}")
+
+    event_id = (call_data or {}).get("event_id")
+    if not event_id:
+        raise AgentError("Video Space did not return an event_id.")
+
+    sse_req = urllib.request.Request(f"{call_url}/{event_id}", headers=_hf_headers())
+    try:
+        with urllib.request.urlopen(sse_req, timeout=timeout) as sse_resp:
+            video_url = _read_gradio_sse_result(sse_resp, space_url)
+    except AgentError:
+        raise
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        raise AgentError(f"Video Space stream failed ({e.code}): {detail[:200]}")
+    except socket.timeout:
+        raise AgentError("Video generation stream timed out.")
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, socket.timeout):
+            raise AgentError("Video generation stream timed out.")
+        raise AgentError(f"Video Space stream error: {e.reason}")
+    except (ConnectionError, OSError) as e:
+        raise AgentError(f"Video Space stream error: {e}")
+
+    dl_headers = _hf_headers() if video_url.startswith(space_url) else {}
+    dl_req = urllib.request.Request(video_url, headers=dl_headers)
+    try:
+        with urllib.request.urlopen(dl_req, timeout=min(timeout, 120)) as vid_resp:
+            video_bytes = vid_resp.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        raise AgentError(f"Failed to download generated video ({e.code}): {detail[:200]}")
+    except (socket.timeout, urllib.error.URLError, ConnectionError, OSError) as e:
+        raise AgentError(f"Failed to download generated video: {e}")
+
+    if not video_bytes:
+        raise AgentError("Video Space returned an empty MP4 file.")
+
+    return _save_media_atomic(media_dir, "mp4", video_bytes)
+
+
+class VideoJobManager:
+    """Thread-safe registry for asynchronous background video generation jobs."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._jobs = {}
+
+    def submit(self, raw_prompt, enriched_prompt, used_memories, worker_fn):
+        """Register a pending job, spawn a daemon worker thread, and return the initial snapshot."""
+        job_id = f"vid_{uuid.uuid4().hex[:12]}"
+        initial = {
+            "job_id": job_id,
+            "status": "pending",
+            "raw_prompt": raw_prompt,
+            "enriched_prompt": enriched_prompt,
+            "used_memories": list(used_memories),
+            "url": None,
+            "filename": None,
+            "error": None,
+        }
+        with self._lock:
+            self._jobs[job_id] = dict(initial)
+
+        def _run():
+            self._update(job_id, status="running")
+            try:
+                filename = worker_fn(enriched_prompt)
+                self._update(
+                    job_id,
+                    status="completed",
+                    filename=filename,
+                    url=f"/media/{filename}",
+                    error=None,
+                )
+            except Exception as e:
+                logger.warning("Background video job %s failed: %s", job_id, e)
+                self._update(job_id, status="failed", error=str(e))
+
+        threading.Thread(target=_run, daemon=True).start()
+        return initial
+
+    def _update(self, job_id, **fields):
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is not None:
+                job.update(fields)
+
+    def get(self, job_id):
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return dict(job) if job is not None else None
 
 
 def warm_up():
@@ -411,10 +691,12 @@ def parse_fact_list(text):
 
 # --------------------------------------------------------------------- agent
 class Agent:
-    def __init__(self, store=None, llm=None, image_gen=None, media_dir=MEDIA_DIR):
+    def __init__(self, store=None, llm=None, image_gen=None, video_gen=None, job_manager=None, media_dir=MEDIA_DIR):
         self.store = store or MemoryStore()
         self.llm = llm or default_chat  # swappable so tests can run without external APIs
         self.image_gen = image_gen or cloudflare_generate_image
+        self.video_gen = video_gen or huggingface_generate_video
+        self.job_manager = job_manager or VideoJobManager()
         self.media_dir = media_dir
 
     def enrich_prompt(self, user_id, prompt, modality="image"):
@@ -463,7 +745,7 @@ class Agent:
         }
 
     def generate_video(self, user_id, prompt):
-        """Enrich `prompt` from memory, queue a stub video job, and record memory."""
+        """Enrich `prompt` from memory, queue an async video job, and return initial status."""
         prompt = (prompt or "").strip()
         if not prompt:
             raise AgentError("Please provide a video prompt.")
@@ -471,16 +753,30 @@ class Agent:
             raise AgentError(f"Prompt too long (max {MAX_MESSAGE_CHARS} characters).")
         enriched_prompt, used_memories = self.enrich_prompt(user_id, prompt, "video")
         learned = self.remember(user_id, prompt)
-        job_id = f"vid_{uuid.uuid4().hex[:12]}"
-        self.store.add(user_id, [f"Requested video ({job_id}) for: {prompt[:120]}"])
-        return {
-            "job_id": job_id,
-            "status": "pending",
-            "raw_prompt": prompt,
-            "enriched_prompt": enriched_prompt,
-            "used_memories": used_memories,
-            "learned": learned,
-        }
+
+        def _worker(final_prompt):
+            try:
+                filename = self.video_gen(final_prompt, media_dir=self.media_dir)
+            except Exception as exc:
+                if _is_demo_fallback_enabled():
+                    cached = _find_cached_demo_mp4(self.media_dir)
+                    if cached:
+                        logger.warning("Video generation failed (%s); using DEMO_FALLBACK %s", exc, cached)
+                        filename = cached
+                    else:
+                        raise
+                else:
+                    raise
+            self.store.add(user_id, [f"Generated video ({filename}) for: {prompt[:120]}"])
+            return filename
+
+        job = self.job_manager.submit(prompt, enriched_prompt, used_memories, _worker)
+        job["learned"] = learned
+        return job
+
+    def get_video_job(self, job_id):
+        """Return the current status snapshot for a background video job, or None."""
+        return self.job_manager.get(job_id)
 
     def system_prompt(self, user_id):
         memories = self.store.load(user_id)

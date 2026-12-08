@@ -3,10 +3,21 @@ import io
 import json
 import os
 import tempfile
+import time
 import unittest
+import urllib.request
+from unittest import mock
 
 import web
-from agent import Agent, AgentError, MemoryStore, load_env, parse_fact_list, safe_user_id
+from agent import (
+    Agent,
+    AgentError,
+    MemoryStore,
+    huggingface_generate_video,
+    load_env,
+    parse_fact_list,
+    safe_user_id,
+)
 
 
 def fake_llm(messages):
@@ -157,10 +168,17 @@ class WebRouteTests(unittest.TestCase):
                 f.write(b"\x89PNG\r\n\x1a\nfake")
             return filename
 
+        def fake_video_gen(prompt, media_dir=self.media_dir):
+            filename = "test_vid.mp4"
+            with open(os.path.join(media_dir, filename), "wb") as f:
+                f.write(b"\x00\x00\x00\x18ftypmp42fake")
+            return filename
+
         web.agent = Agent(
             store=MemoryStore(self.tmp.name),
             llm=fake_llm,
             image_gen=fake_image_gen,
+            video_gen=fake_video_gen,
             media_dir=self.media_dir,
         )
 
@@ -220,6 +238,8 @@ class WebRouteTests(unittest.TestCase):
         self.assertEqual(vid_data["raw_prompt"], "a wave")
         self.assertIn("enriched_prompt", vid_data)
         self.assertIn("used_memories", vid_data)
+        final = self._poll_video_job(vid_data["job_id"])
+        self.assertEqual(final["status"], "completed")
 
     def test_chat_visual_preference_enriches_image_prompt(self):
         seen_prompts = []
@@ -316,6 +336,143 @@ class WebRouteTests(unittest.TestCase):
         status, _, headers = self._request("GET", "/media/clip.png", headers={"Range": "bytes=999-1005"})
         self.assertEqual(status, 416)
         self.assertEqual(headers.get("Content-Range"), f"bytes */{len(payload)}")
+
+    def _poll_video_job(self, job_id, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            status, raw, _ = self._request("GET", f"/api/video/{job_id}")
+            self.assertEqual(status, 200)
+            data = json.loads(raw.decode())
+            if data["status"] in ("completed", "failed"):
+                return data
+            time.sleep(0.01)
+        self.fail(f"Video job {job_id} did not finish within {timeout}s")
+
+    def test_async_video_job_and_gradio_sse_polling(self):
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42gradio"
+        seen_requests = []
+
+        class _FakeHTTPResponse:
+            def __init__(self, body_bytes):
+                self._bio = io.BytesIO(body_bytes)
+
+            def read(self):
+                return self._bio.read()
+
+            def __iter__(self):
+                return iter(self._bio.getvalue().splitlines(keepends=True))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            url = req.full_url
+            seen_requests.append((url, dict(req.header_items())))
+            if url.endswith("/gradio_api/info"):
+                info = {
+                    "named_endpoints": {
+                        "/generate_video": {
+                            "parameters": [
+                                {"parameter_name": "prompt", "parameter_has_default": False},
+                                {"parameter_name": "duration", "parameter_has_default": True, "parameter_default": 3},
+                            ]
+                        }
+                    }
+                }
+                return _FakeHTTPResponse(json.dumps(info).encode())
+            if url.endswith("/gradio_api/call/generate_video"):
+                payload = json.loads(req.data.decode())
+                self.assertEqual(payload["data"], ["ocean waves at sunset", 3])
+                return _FakeHTTPResponse(json.dumps({"event_id": "evt_123"}).encode())
+            if url.endswith("/gradio_api/call/generate_video/evt_123"):
+                sse = (
+                    b"event: generating\n"
+                    b"data: null\n\n"
+                    b"event: complete\n"
+                    b'data: [{"video": {"url": "https://example.hf.space/gradio_api/file=out.mp4"}}]\n\n'
+                )
+                return _FakeHTTPResponse(sse)
+            if url == "https://example.hf.space/gradio_api/file=out.mp4":
+                return _FakeHTTPResponse(fake_mp4)
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        web.agent = Agent(
+            store=MemoryStore(self.tmp.name),
+            llm=fake_llm,
+            video_gen=huggingface_generate_video,
+            media_dir=self.media_dir,
+        )
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HF_VIDEO_SPACE_URL": "https://example.hf.space",
+                "HF_VIDEO_API_NAME": "",
+                "HF_TOKEN": "hf_test_token",
+                "DEMO_FALLBACK": "false",
+            },
+        ), mock.patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
+            status, raw, _ = self._request(
+                "POST", "/api/video", {"user": "sasi", "prompt": "ocean waves at sunset"}
+            )
+            self.assertEqual(status, 200)
+            submitted = json.loads(raw.decode())
+            self.assertEqual(submitted["status"], "pending")
+            self.assertTrue(submitted["job_id"].startswith("vid_"))
+
+            final = self._poll_video_job(submitted["job_id"])
+
+        self.assertEqual(final["status"], "completed")
+        self.assertTrue(final["filename"].endswith(".mp4"))
+        self.assertEqual(final["url"], f"/media/{final['filename']}")
+        self.assertIsNone(final["error"])
+        self.assertTrue(any(h.get("Authorization") == "Bearer hf_test_token" for _, h in seen_requests))
+
+        status, body, headers = self._request("GET", final["url"])
+        self.assertEqual(status, 200)
+        self.assertEqual(body, fake_mp4)
+        self.assertEqual(headers.get("Content-Type"), "video/mp4")
+
+        status, _, _ = self._request("GET", "/api/video/vid_does_not_exist")
+        self.assertEqual(status, 404)
+
+    def test_video_demo_fallback_on_failure(self):
+        cached_name = "cached_demo.mp4"
+        with open(os.path.join(self.media_dir, cached_name), "wb") as f:
+            f.write(b"\x00\x00\x00\x18ftypmp42cached")
+
+        def failing_video_gen(prompt, media_dir=self.media_dir):
+            raise AgentError("ZeroGPU quota exceeded")
+
+        web.agent = Agent(
+            store=MemoryStore(self.tmp.name),
+            llm=fake_llm,
+            video_gen=failing_video_gen,
+            media_dir=self.media_dir,
+        )
+
+        with mock.patch.dict(os.environ, {"DEMO_FALLBACK": "true"}):
+            status, raw, _ = self._request("POST", "/api/video", {"user": "sasi", "prompt": "neon city"})
+            self.assertEqual(status, 200)
+            job_id = json.loads(raw.decode())["job_id"]
+            final = self._poll_video_job(job_id)
+
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(final["filename"], cached_name)
+        self.assertEqual(final["url"], f"/media/{cached_name}")
+
+        with mock.patch.dict(os.environ, {"DEMO_FALLBACK": "false"}):
+            status, raw, _ = self._request("POST", "/api/video", {"user": "sasi", "prompt": "neon city"})
+            self.assertEqual(status, 200)
+            job_id = json.loads(raw.decode())["job_id"]
+            failed = self._poll_video_job(job_id)
+
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("ZeroGPU quota exceeded", failed["error"])
+        self.assertIsNone(failed["url"])
 
 
 if __name__ == "__main__":
