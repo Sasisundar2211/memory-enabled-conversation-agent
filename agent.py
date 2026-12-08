@@ -45,7 +45,7 @@ def load_env(path=None):
         key = key.strip()
         val = val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
-            val = val[1:-1]
+            val = val[1:-1].strip()
         if key:
             os.environ.setdefault(key, val)
 
@@ -291,31 +291,54 @@ def _gradio_fetch_info(space_url, timeout=30):
         return None
 
 
+def _gradio_has_prompt_param(ep_meta):
+    params = ep_meta.get("parameters") if isinstance(ep_meta, dict) else None
+    if not isinstance(params, list):
+        return False
+    for p in params:
+        if not isinstance(p, dict):
+            continue
+        pname = str(p.get("parameter_name") or "").lower()
+        plabel = str(p.get("label") or "").lower()
+        if "prompt" in pname or "prompt" in plabel:
+            return True
+    return False
+
+
 def _gradio_resolve_call(space_url, prompt, api_name="", timeout=30):
     """Determine endpoint name and positional arguments using /gradio_api/info when available."""
     chosen = (api_name or "").strip().lstrip("/")
     info = _gradio_fetch_info(space_url, timeout=timeout)
     endpoints = (info or {}).get("named_endpoints") or {}
     if not chosen:
-        if "/generate_video" in endpoints:
-            chosen = "generate_video"
-        elif "/predict" in endpoints:
-            chosen = "predict"
-        elif endpoints:
-            chosen = next(iter(endpoints)).lstrip("/")
-        else:
-            chosen = "generate_video"
+        for candidate in ("/text_to_video", "/generate_video", "/predict"):
+            if candidate in endpoints:
+                chosen = candidate.lstrip("/")
+                break
+        if not chosen:
+            for ep_name, ep_meta in endpoints.items():
+                if _gradio_has_prompt_param(ep_meta):
+                    chosen = ep_name.lstrip("/")
+                    break
+        if not chosen:
+            chosen = "text_to_video"
 
     ep_meta = endpoints.get(f"/{chosen}") or endpoints.get(chosen) or {}
     params = ep_meta.get("parameters") if isinstance(ep_meta, dict) else None
     if not isinstance(params, list) or not params:
+        if chosen == "text_to_video":
+            return chosen, [prompt, "worst quality blurry", None, None, 512, 704, "text-to-video", 2, 9, 42, True, 1, True]
         return chosen, [prompt]
 
     args = []
     prompt_placed = False
     for p in params:
-        name = str(p.get("parameter_name") or p.get("label") or "").lower()
-        if not prompt_placed and ("prompt" in name or name in ("text", "input")):
+        param_name = str(p.get("parameter_name") or "").lower()
+        label = str(p.get("label") or "").lower()
+        name = param_name or label
+        if chosen == "text_to_video" and (param_name == "mode" or label == "task"):
+            args.append("text-to-video")
+        elif not prompt_placed and ("prompt" in name or name in ("text", "input")):
             args.append(prompt)
             prompt_placed = True
         elif p.get("parameter_has_default"):
@@ -408,6 +431,7 @@ def huggingface_generate_video(prompt, media_dir=MEDIA_DIR, timeout=300):
         raise AgentError("HF_VIDEO_SPACE_URL is not configured.")
 
     endpoint, args = _gradio_resolve_call(space_url, prompt, api_name=api_name, timeout=min(timeout, 30))
+    logger.info("Starting video job on %s: endpoint=%s args=%d", space_url, endpoint, len(args))
     call_url = f"{space_url}/gradio_api/call/{endpoint}"
     req = urllib.request.Request(
         call_url,
@@ -451,7 +475,8 @@ def huggingface_generate_video(prompt, media_dir=MEDIA_DIR, timeout=300):
     except (ConnectionError, OSError) as e:
         raise AgentError(f"Video Space stream error: {e}")
 
-    dl_headers = _hf_headers() if video_url.startswith(space_url) else {}
+    needs_auth = video_url.startswith(space_url) or ".hf.space/" in video_url or "huggingface.co/" in video_url
+    dl_headers = _hf_headers() if needs_auth else {}
     dl_req = urllib.request.Request(video_url, headers=dl_headers)
     try:
         with urllib.request.urlopen(dl_req, timeout=min(timeout, 120)) as vid_resp:
@@ -638,8 +663,9 @@ Already known:
 User's latest message:
 {message}"""
 
-ENRICH_PROMPT = """You rewrite a user's {modality} generation prompt to incorporate relevant long-term memories about the user (visual styles, favorite colors, characters, settings, preferences) while preserving their original request.
-If none of the memories are relevant to this {modality} prompt, return the original prompt unchanged.
+ENRICH_PROMPT = """You rewrite a user's {modality} generation prompt to incorporate relevant visual mood, setting, and style preferences from long-term memories while preserving their original request.
+Strictly omit filenames, hex IDs, job IDs, timestamps, and personal names from the rewritten {modality} prompt.
+If none of the memories provide relevant visual preferences for this {modality} prompt, return the original prompt unchanged.
 Reply with ONLY the final rewritten prompt string — no preamble or explanation.
 
 Known user memories:
@@ -690,6 +716,13 @@ def parse_fact_list(text):
 
 
 # --------------------------------------------------------------------- agent
+_NAME_MEMORY_RE = re.compile(
+    r"\b(?:(?:user'?s|my|their)\s+name\s+is|is\s+named|name\s*:|called)\b",
+    re.I,
+)
+_MEDIA_LOG_RE = re.compile(r"^(?:Generated|Requested)\s+(?:image|video)\s+\(", re.I)
+
+
 class Agent:
     def __init__(self, store=None, llm=None, image_gen=None, video_gen=None, job_manager=None, media_dir=MEDIA_DIR):
         self.store = store or MemoryStore()
@@ -702,7 +735,14 @@ class Agent:
     def enrich_prompt(self, user_id, prompt, modality="image"):
         """Rewrite a generation prompt with relevant long-term memories for `modality`."""
         memories = self.store.load(user_id)
-        used_memories = [m["text"] for m in memories if isinstance(m, dict) and m.get("text")]
+        used_memories = [
+            m["text"]
+            for m in memories
+            if isinstance(m, dict)
+            and m.get("text")
+            and not _NAME_MEMORY_RE.search(m["text"])
+            and not _MEDIA_LOG_RE.match(m["text"])
+        ]
         if not used_memories:
             return prompt, []
         known = "\n".join("- " + text for text in used_memories)

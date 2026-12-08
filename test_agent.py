@@ -13,6 +13,8 @@ from agent import (
     Agent,
     AgentError,
     MemoryStore,
+    _extract_gradio_video_url,
+    _gradio_resolve_call,
     huggingface_generate_video,
     load_env,
     parse_fact_list,
@@ -473,6 +475,109 @@ class WebRouteTests(unittest.TestCase):
         self.assertEqual(failed["status"], "failed")
         self.assertIn("ZeroGPU quota exceeded", failed["error"])
         self.assertIsNone(failed["url"])
+
+    def test_gradio_resolve_call_ltx_video_schema(self):
+        schema = {
+            "named_endpoints": {
+                "/handle_image_upload_for_dims": {
+                    "parameters": [
+                        {"parameter_name": "image", "parameter_has_default": False},
+                    ]
+                },
+                "/text_to_video": {
+                    "parameters": [
+                        {"parameter_name": "prompt", "parameter_has_default": False},
+                        {"parameter_name": "negative_prompt", "parameter_has_default": True, "parameter_default": "blurry"},
+                        {"parameter_name": "mode", "label": "Task", "parameter_has_default": True, "parameter_default": "image-to-video"},
+                        {"parameter_name": "duration", "parameter_has_default": True, "parameter_default": 5},
+                    ]
+                },
+            }
+        }
+
+        class _FakeInfoResp:
+            def read(self):
+                return json.dumps(schema).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        with mock.patch.object(urllib.request, "urlopen", return_value=_FakeInfoResp()):
+            endpoint, args = _gradio_resolve_call("https://lightricks-ltx-video-distilled.hf.space", "golden ocean sunset")
+
+        self.assertEqual(endpoint, "text_to_video")
+        self.assertEqual(args, ["golden ocean sunset", "blurry", "text-to-video", 5])
+
+        # When /gradio_api/info is unavailable, fall back to the 13-element LTX-Video payload.
+        with mock.patch.object(urllib.request, "urlopen", side_effect=OSError("info unavailable")):
+            fb_endpoint, fb_args = _gradio_resolve_call("https://lightricks-ltx-video-distilled.hf.space", "golden ocean sunset")
+        self.assertEqual(fb_endpoint, "text_to_video")
+        self.assertEqual(len(fb_args), 13)
+        self.assertEqual(
+            fb_args,
+            ["golden ocean sunset", "worst quality blurry", None, None, 512, 704, "text-to-video", 2, 9, 42, True, 1, True],
+        )
+
+    def test_load_env_strips_quotes_and_whitespace(self):
+        env_file = os.path.join(self.tmp.name, ".env.quotes")
+        with open(env_file, "w", encoding="utf-8") as f:
+            f.write('HF_TOKEN="  hf_quoted_token  "\nSINGLE_QUOTED=\' value_here \'\n')
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("HF_TOKEN", None)
+            os.environ.pop("SINGLE_QUOTED", None)
+            load_env(env_file)
+            self.assertEqual(os.environ.get("HF_TOKEN"), "hf_quoted_token")
+            self.assertEqual(os.environ.get("SINGLE_QUOTED"), "value_here")
+
+    def test_extract_gradio_video_url_nested_object(self):
+        payload = [
+            {
+                "video": {
+                    "path": "/tmp/gradio/abc/video.mp4",
+                    "url": "https://lightricks-ltx-video-distilled.hf.space/gradio_api/file=/tmp/gradio/abc/video.mp4",
+                    "orig_name": "video.mp4",
+                },
+                "subtitles": None,
+            }
+        ]
+        url = _extract_gradio_video_url(payload, "https://lightricks-ltx-video-distilled.hf.space")
+        self.assertEqual(
+            url,
+            "https://lightricks-ltx-video-distilled.hf.space/gradio_api/file=/tmp/gradio/abc/video.mp4",
+        )
+
+    def test_name_memories_excluded_from_visual_enrichment(self):
+        seen_enrich_prompts = []
+
+        def capture_llm(messages):
+            content = messages[-1]["content"]
+            seen_enrich_prompts.append(content)
+            return "a serene bamboo forest in warm golden-hour lighting"
+
+        web.agent = Agent(
+            store=MemoryStore(self.tmp.name),
+            llm=capture_llm,
+            media_dir=self.media_dir,
+        )
+        web.agent.store.add(
+            "taylor",
+            [
+                "The user's name is Taylor.",
+                "The user is named Taylor.",
+                "The user loves warm golden-hour lighting.",
+                "Generated image (abc123.png) for: earlier test",
+            ],
+        )
+
+        enriched, used = web.agent.enrich_prompt("taylor", "a bamboo forest", modality="video")
+        self.assertEqual(enriched, "a serene bamboo forest in warm golden-hour lighting")
+        self.assertEqual(used, ["The user loves warm golden-hour lighting."])
+        self.assertEqual(len(seen_enrich_prompts), 1)
+        self.assertNotIn("Taylor", seen_enrich_prompts[0])
+        self.assertNotIn("abc123.png", seen_enrich_prompts[0])
 
 
 if __name__ == "__main__":
