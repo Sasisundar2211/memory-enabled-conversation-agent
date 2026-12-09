@@ -7,6 +7,7 @@ import mimetypes
 import os
 import re
 import sys
+import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
@@ -16,7 +17,16 @@ from agent import MODEL, Agent, AgentError, is_cloudflare_active, safe_user_id, 
 PORT = int(os.environ.get("PORT", "8000"))
 PAGE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "index.html")
 MAX_BODY = 200_000
+MAX_AUDIO_BODY = 5_000_000
 agent = Agent()
+
+
+def _chat_provider():
+    return "cloudflare-workers-ai" if is_cloudflare_active() else "ollama"
+
+
+def _elapsed_ms(started):
+    return round((time.monotonic() - started) * 1000, 1)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -154,15 +164,38 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, {"error": "Not found"})
 
+    def _read_audio_bytes(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            raise AgentError("Please provide audio data to transcribe.")
+        if length > MAX_AUDIO_BODY:
+            raise AgentError("Audio upload too large (max 5 MB).")
+        return self.rfile.read(length)
+
     def do_POST(self):
         path = self.path.split("?")[0]
+        started = time.monotonic()
         try:
+            if path == "/api/transcribe":
+                audio_bytes = self._read_audio_bytes()
+                text = agent.transcribe(audio_bytes)
+                self._send(200, {
+                    "text": text,
+                    "provider": "cloudflare-whisper",
+                    "latency_ms": _elapsed_ms(started),
+                })
+                return
             data = self._read_json()
             user = str(data.get("user", ""))
             if path == "/api/chat":
                 history = data.get("history") if isinstance(data.get("history"), list) else []
                 answer, learned = agent.reply(user, history, str(data.get("message") or ""))
-                self._send(200, {"answer": answer, "learned": learned})
+                self._send(200, {
+                    "answer": answer,
+                    "learned": learned,
+                    "provider": _chat_provider(),
+                    "latency_ms": _elapsed_ms(started),
+                })
             elif path == "/api/auto":
                 message = str(data.get("message") or "")
                 history = data.get("history") if isinstance(data.get("history"), list) else []
@@ -171,25 +204,39 @@ class Handler(BaseHTTPRequestHandler):
                     result = agent.generate_image(user, message)
                     result["modality"] = "image"
                     result["user"] = safe_user_id(user)
+                    result["provider"] = "cloudflare-flux"
+                    result["latency_ms"] = _elapsed_ms(started)
                     self._send(200, result)
                 elif modality == "video":
                     result = agent.generate_video(user, message)
                     result["modality"] = "video"
                     result["user"] = safe_user_id(user)
+                    result["provider"] = "huggingface-ltx-video"
+                    result["latency_ms"] = _elapsed_ms(started)
                     self._send(200, result)
                 else:
                     answer, learned = agent.reply(user, history, message)
-                    self._send(200, {"modality": "chat", "answer": answer, "learned": learned})
+                    self._send(200, {
+                        "modality": "chat",
+                        "answer": answer,
+                        "learned": learned,
+                        "provider": _chat_provider(),
+                        "latency_ms": _elapsed_ms(started),
+                    })
             elif path == "/api/forget":
                 agent.store.clear(user)
                 self._send(200, {"ok": True})
             elif path == "/api/image":
                 result = agent.generate_image(user, str(data.get("prompt") or ""))
                 result["user"] = safe_user_id(user)
+                result["provider"] = "cloudflare-flux"
+                result["latency_ms"] = _elapsed_ms(started)
                 self._send(200, result)
             elif path == "/api/video":
                 result = agent.generate_video(user, str(data.get("prompt") or ""))
                 result["user"] = safe_user_id(user)
+                result["provider"] = "huggingface-ltx-video"
+                result["latency_ms"] = _elapsed_ms(started)
                 self._send(200, result)
             else:
                 self._send(404, {"error": "Not found"})

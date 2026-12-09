@@ -57,6 +57,7 @@ OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = os.environ.get("MODEL", "qwen3.5:2b")
 CF_MODEL = os.environ.get("CF_MODEL", "@cf/meta/llama-3.1-8b-instruct")
 CF_IMAGE_MODEL = os.environ.get("CF_IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell")
+CF_WHISPER_MODEL = os.environ.get("CF_WHISPER_MODEL", "@cf/openai/whisper")
 HF_VIDEO_SPACE_URL = os.environ.get("HF_VIDEO_SPACE_URL", "https://lightricks-ltx-video-distilled.hf.space")
 HF_VIDEO_API_NAME = os.environ.get("HF_VIDEO_API_NAME", "")
 
@@ -234,6 +235,49 @@ def cloudflare_generate_image(prompt, media_dir=MEDIA_DIR, timeout=120):
         raise AgentError("Cloudflare image API returned empty image data.")
 
     return _save_media_atomic(media_dir, _detect_image_ext(image_bytes), image_bytes)
+
+
+def cloudflare_transcribe(audio_bytes, timeout=60):
+    """Transcribe raw audio bytes via Cloudflare Workers AI @cf/openai/whisper."""
+    if not audio_bytes:
+        raise AgentError("Please provide audio data to transcribe.")
+    account_id, api_token = _cf_credentials()
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{CF_WHISPER_MODEL}"
+    req = urllib.request.Request(
+        url,
+        data=audio_bytes,
+        headers={
+            "Authorization": f"Bearer {api_token}",
+            "Content-Type": "application/octet-stream",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode())
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        raise AgentError(f"Cloudflare transcription failed ({e.code}): {detail[:200]}")
+    except socket.timeout:
+        raise AgentError("Audio transcription timed out. Please try again.")
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, socket.timeout):
+            raise AgentError("Audio transcription timed out. Please try again.")
+        raise AgentError("Cannot reach Cloudflare Workers AI. Check your network connection.")
+    except (ConnectionError, OSError):
+        raise AgentError("Cannot reach Cloudflare Workers AI. Check your network connection.")
+    except ValueError:
+        raise AgentError("Cloudflare transcription API sent invalid JSON.")
+
+    if not data.get("success", True):
+        errors = data.get("errors") or []
+        raise AgentError(f"Cloudflare transcription error: {str(errors)[:200]}")
+
+    result = data.get("result")
+    if isinstance(result, dict):
+        text = result.get("text", "")
+    else:
+        text = data.get("text", "")
+    return str(text or "").strip()
 
 
 def _save_media_atomic(media_dir, ext, data_bytes):
@@ -566,6 +610,42 @@ def safe_user_id(user_id):
     return cleaned or "guest"
 
 
+MEMORY_CATEGORIES = ("identity", "visual_style", "domain_fact", "constraint")
+_NAME_MEMORY_RE = re.compile(
+    r"\b(?:(?:user'?s|my|their)\s+name\s+is|is\s+named|name\s*:|called)\b",
+    re.I,
+)
+_MEDIA_LOG_RE = re.compile(r"^(?:Generated|Requested)\s+(?:image|video)\s+\(", re.I)
+_CONSTRAINT_MEMORY_RE = re.compile(
+    r"\b(?:never|avoid|must\s+not|don'?t|do\s+not|without|no\s+text|allergic|forbid|exclude|only\s+use|always\s+keep|prefer\s+concise)\b",
+    re.I,
+)
+_VISUAL_STYLE_MEMORY_RE = re.compile(
+    r"\b(?:style|aesthetic|palette|color|colour|lighting|light|mood|cinematic|watercolor|cyberpunk|neon|pastel|noir|minimalist|anime|vintage|retro|photorealistic|3d|illustration|sketch|portrait|golden[- ]hour|warm|dark|bright|film|camera|lens|aspect\s+ratio|visual|art)\b",
+    re.I,
+)
+_IDENTITY_MEMORY_RE = re.compile(
+    r"\b(?:(?:user'?s|my|their)\s+name\s+is|is\s+named|name\s*:|called|lives?\s+in|from\s+[A-Z]|works?\s+as|studies|studying|pronouns?|age\s+is|years\s+old|job\s+is)\b",
+    re.I,
+)
+
+
+def classify_memory(text):
+    """Classify a memory string into identity, visual_style, constraint, or domain_fact."""
+    s = (text or "").strip()
+    if not s:
+        return "domain_fact"
+    if _MEDIA_LOG_RE.match(s):
+        return "domain_fact"
+    if _IDENTITY_MEMORY_RE.search(s):
+        return "identity"
+    if _CONSTRAINT_MEMORY_RE.search(s):
+        return "constraint"
+    if _VISUAL_STYLE_MEMORY_RE.search(s):
+        return "visual_style"
+    return "domain_fact"
+
+
 class MemoryStore:
     """Long-term memories stored as one JSON file per user."""
 
@@ -600,7 +680,7 @@ class MemoryStore:
             json.dump(memories, f, indent=2, ensure_ascii=False)
         os.replace(tmp, self._path(user_id))
 
-    def add(self, user_id, facts):
+    def add(self, user_id, facts, category=None):
         """Add new facts, skipping exact duplicates. Returns the facts actually added."""
         with self._lock:
             memories = self.load(user_id)
@@ -608,9 +688,11 @@ class MemoryStore:
             added = []
             for fact in facts:
                 if fact.lower() not in known:
+                    cat = category if category in MEMORY_CATEGORIES else classify_memory(fact)
                     memories.append({
                         "id": str(uuid.uuid4()),
                         "text": fact,
+                        "category": cat,
                         "created": datetime.now().isoformat(timespec="seconds"),
                     })
                     known.add(fact.lower())
@@ -716,33 +798,40 @@ def parse_fact_list(text):
 
 
 # --------------------------------------------------------------------- agent
-_NAME_MEMORY_RE = re.compile(
-    r"\b(?:(?:user'?s|my|their)\s+name\s+is|is\s+named|name\s*:|called)\b",
-    re.I,
-)
-_MEDIA_LOG_RE = re.compile(r"^(?:Generated|Requested)\s+(?:image|video)\s+\(", re.I)
-
-
 class Agent:
-    def __init__(self, store=None, llm=None, image_gen=None, video_gen=None, job_manager=None, media_dir=MEDIA_DIR):
+    def __init__(
+        self,
+        store=None,
+        llm=None,
+        image_gen=None,
+        video_gen=None,
+        transcribe_fn=None,
+        job_manager=None,
+        media_dir=MEDIA_DIR,
+    ):
         self.store = store or MemoryStore()
         self.llm = llm or default_chat  # swappable so tests can run without external APIs
         self.image_gen = image_gen or cloudflare_generate_image
         self.video_gen = video_gen or huggingface_generate_video
+        self.transcribe_fn = transcribe_fn or cloudflare_transcribe
         self.job_manager = job_manager or VideoJobManager()
         self.media_dir = media_dir
 
+    def transcribe(self, audio_bytes):
+        """Transcribe audio bytes via the configured speech-to-text provider."""
+        return self.transcribe_fn(audio_bytes)
+
     def enrich_prompt(self, user_id, prompt, modality="image"):
-        """Rewrite a generation prompt with relevant long-term memories for `modality`."""
+        """Rewrite a generation prompt with visual_style and constraint memories for `modality`."""
         memories = self.store.load(user_id)
-        used_memories = [
-            m["text"]
-            for m in memories
-            if isinstance(m, dict)
-            and m.get("text")
-            and not _NAME_MEMORY_RE.search(m["text"])
-            and not _MEDIA_LOG_RE.match(m["text"])
-        ]
+        used_memories = []
+        for m in memories:
+            if not isinstance(m, dict) or not m.get("text"):
+                continue
+            text = m["text"]
+            cat = m.get("category") or classify_memory(text)
+            if cat in ("visual_style", "constraint") and not _NAME_MEMORY_RE.search(text) and not _MEDIA_LOG_RE.match(text):
+                used_memories.append(text)
         if not used_memories:
             return prompt, []
         known = "\n".join("- " + text for text in used_memories)

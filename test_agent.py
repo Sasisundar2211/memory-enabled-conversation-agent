@@ -15,6 +15,8 @@ from agent import (
     MemoryStore,
     _extract_gradio_video_url,
     _gradio_resolve_call,
+    classify_memory,
+    cloudflare_transcribe,
     huggingface_generate_video,
     load_env,
     parse_fact_list,
@@ -135,7 +137,12 @@ class _FakeHandler(web.Handler):
         self.command = method
         self.path = path
         self.request_version = "HTTP/1.1"
-        raw_body = json.dumps(body).encode() if body is not None else b""
+        if isinstance(body, (bytes, bytearray)):
+            raw_body = bytes(body)
+        elif body is not None:
+            raw_body = json.dumps(body).encode()
+        else:
+            raw_body = b""
         self.rfile = io.BytesIO(raw_body)
         self.wfile = io.BytesIO()
         self.headers = dict(headers or {})
@@ -618,6 +625,102 @@ class WebRouteTests(unittest.TestCase):
         self.assertTrue(vid_res["job_id"].startswith("vid_"))
         final = self._poll_video_job(vid_res["job_id"])
         self.assertEqual(final["status"], "completed")
+
+    def test_typed_memory_categories_and_enrichment_scope(self):
+        self.assertEqual(classify_memory("The user's name is Taylor."), "identity")
+        self.assertEqual(classify_memory("The user loves cyberpunk neon watercolor style."), "visual_style")
+        self.assertEqual(classify_memory("The user wants no text in generated images."), "constraint")
+        self.assertEqual(classify_memory("The user plays cricket on weekends."), "domain_fact")
+
+        store = MemoryStore(self.tmp.name)
+        store.add(
+            "scoped",
+            [
+                "The user's name is Taylor.",
+                "The user plays cricket on weekends.",
+                "The user loves cyberpunk neon watercolor style.",
+                "The user wants no text in generated images.",
+            ],
+        )
+        saved = store.load("scoped")
+        self.assertEqual(
+            [m["category"] for m in saved],
+            ["identity", "domain_fact", "visual_style", "constraint"],
+        )
+
+        seen_prompts = []
+
+        def enrich_llm(messages):
+            seen_prompts.append(messages[-1]["content"])
+            return "a fox in cyberpunk neon watercolor style, no text"
+
+        scoped_agent = Agent(store=store, llm=enrich_llm, media_dir=self.media_dir)
+        enriched, used = scoped_agent.enrich_prompt("scoped", "a red fox", modality="image")
+        self.assertEqual(enriched, "a fox in cyberpunk neon watercolor style, no text")
+        self.assertEqual(
+            used,
+            [
+                "The user loves cyberpunk neon watercolor style.",
+                "The user wants no text in generated images.",
+            ],
+        )
+        self.assertNotIn("Taylor", seen_prompts[0])
+        self.assertNotIn("cricket", seen_prompts[0])
+
+    def test_telemetry_fields_on_generation_routes(self):
+        for method, path, body in [
+            ("POST", "/api/chat", {"user": "sasi", "history": [], "message": "hello"}),
+            ("POST", "/api/image", {"user": "sasi", "prompt": "a sunset"}),
+            ("POST", "/api/auto", {"user": "sasi", "history": [], "message": "hello auto"}),
+            ("POST", "/api/video", {"user": "sasi", "prompt": "a wave"}),
+        ]:
+            status, raw, _ = self._request(method, path, body)
+            self.assertEqual(status, 200)
+            data = json.loads(raw.decode())
+            self.assertIn("provider", data)
+            self.assertIsInstance(data["provider"], str)
+            self.assertIn("latency_ms", data)
+            self.assertGreaterEqual(data["latency_ms"], 0)
+            if "job_id" in data:
+                self._poll_video_job(data["job_id"])
+
+    def test_transcribe_route_and_cloudflare_whisper(self):
+        class _FakeWhisperResp:
+            def read(self):
+                return json.dumps({"success": True, "result": {"text": "Draw a cozy cabin"}}).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return False
+
+        web.agent = Agent(
+            store=MemoryStore(self.tmp.name),
+            llm=fake_llm,
+            transcribe_fn=cloudflare_transcribe,
+            media_dir=self.media_dir,
+        )
+
+        with mock.patch.dict(
+            os.environ,
+            {"CLOUDFLARE_ACCOUNT_ID": "acct_1", "CLOUDFLARE_API_TOKEN": "tok_1"},
+        ), mock.patch.object(urllib.request, "urlopen", return_value=_FakeWhisperResp()) as mocked_open:
+            status, raw, _ = self._request(
+                "POST",
+                "/api/transcribe",
+                b"RIFF\x00\x00\x00\x00WAVEfmt ",
+                headers={"Content-Type": "audio/webm"},
+            )
+
+        self.assertEqual(status, 200)
+        data = json.loads(raw.decode())
+        self.assertEqual(data["text"], "Draw a cozy cabin")
+        self.assertEqual(data["provider"], "cloudflare-whisper")
+        self.assertIn("latency_ms", data)
+        req_sent = mocked_open.call_args[0][0]
+        self.assertIn("@cf/openai/whisper", req_sent.full_url)
+        self.assertEqual(req_sent.get_header("Authorization"), "Bearer tok_1")
 
 
 if __name__ == "__main__":
