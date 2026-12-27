@@ -17,6 +17,7 @@ import re
 import tempfile
 
 from agent import Agent, MemoryStore, default_chat, is_cloudflare_active
+from eval_scoring import score_extraction, percent
 
 
 def _offline_eval_llm(messages):
@@ -88,24 +89,18 @@ def run_evaluation(live=False):
         ]
         ext_tp = 0
         ext_total_pred = 0
+        ext_total_expected = 0
         ext_passed = 0
         for idx, (msg, expected_keywords, expected_count) in enumerate(extraction_cases):
+            assert expected_count == len(expected_keywords), "fixture labels/count disagree"
             store = MemoryStore(os.path.join(tmp.name, f"ext_{idx}"))
             ag = Agent(store=store, llm=llm_fn)
             learned = ag.remember("eval_user", msg)
-            ext_total_pred += len(learned)
-            if expected_count == 0:
-                if len(learned) == 0:
-                    ext_passed += 1
-            else:
-                matched = sum(
-                    1 for fact in learned
-                    if any(kw in fact.lower() for kw in expected_keywords)
-                )
-                ext_tp += matched
-                if matched == len(learned) and len(learned) > 0:
-                    ext_passed += 1
-        extraction_precision = 100.0 if ext_total_pred == 0 else (ext_tp / ext_total_pred) * 100.0
+            score = score_extraction(learned, expected_keywords)
+            ext_tp += score.matched
+            ext_total_pred += score.predicted
+            ext_total_expected += score.expected
+            ext_passed += score.passed
 
         # 2. Cross-Modal Visual Recall (5 scenarios)
         recall_cases = [
@@ -161,7 +156,8 @@ def run_evaluation(live=False):
             "mode": "live" if live else "offline",
             "total_scenarios": total_scenarios,
             "metrics": [
-                ("Fact Extraction Precision", f"{ext_passed}/{len(extraction_cases)} ({ext_tp}/{ext_total_pred} facts)", f"{extraction_precision:.1f}%"),
+                ("Fact Extraction Precision", f"{ext_passed}/{len(extraction_cases)} ({ext_tp}/{ext_total_pred} facts)", percent(ext_tp, ext_total_pred)),
+                ("Fact Extraction Recall", f"{ext_tp}/{ext_total_expected} expected facts", percent(ext_tp, ext_total_expected)),
                 ("Cross-Modal Visual Recall", f"{recall_hits}/{len(recall_cases)}", f"{visual_recall:.1f}%"),
                 ("PII Leakage Rate", f"{pii_leaks}/{len(pii_cases)} leaked", f"{pii_leakage_rate:.1f}%"),
                 ("Intent Routing Accuracy", f"{route_hits}/{len(routing_cases)}", f"{routing_accuracy:.1f}%"),

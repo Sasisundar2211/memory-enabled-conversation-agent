@@ -108,15 +108,18 @@ Cross-Modal Memory Evaluation (offline mode, 20 scenarios)
 Metric                         Score                             Value
 ------------------------------------------------------------------------
 Fact Extraction Precision      5/5 (4/4 facts)                  100.0%
+Fact Extraction Recall         4/4 expected facts               100.0%
 Cross-Modal Visual Recall      5/5                              100.0%
 PII Leakage Rate               0/5 leaked                         0.0%
 Intent Routing Accuracy        5/5                              100.0%
 ------------------------------------------------------------------------
 ```
 
+These are deterministic offline fixture scores, not live model quality. The extraction scorer uses one-to-one keyword matches; see the [synthetic audit report](docs/reliability/sample-audit.md) and [client audit template](docs/reliability/client-audit-template.md). Run `python3 audit_reliability.py --check` for ten scorer cases; `--format html` exports a browser-readable report. No provider calls are made in this audit.
+
 ### Unit Test Suite (`python3 -m unittest -v`)
 
-- **25/25 unit tests passing** in `0.087s` (offline, mocked HTTP & providers).
+- Run `python3 -m unittest -v` for offline tests with mocked HTTP and providers; CI verifies the audit report.
 
 ---
 
