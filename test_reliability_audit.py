@@ -41,6 +41,12 @@ class ScorerContractTests(unittest.TestCase):
         self.assertTrue(score_extraction(["alpha beta", "alpha"], ["alpha", "beta"]).passed)
         self.assertFalse(score_extraction(["alpha beta"], ["alpha", "beta"]).passed)
 
+    def test_identical_combined_predictions_cannot_count_twice(self):
+        from eval_scoring import score_extraction
+        result = score_extraction(["alpha beta", " Alpha Beta "], ["alpha", "beta"])
+        self.assertFalse(result.passed)
+        self.assertEqual(result.matched, 1)
+
     def test_precision_and_recall_have_distinct_denominators(self):
         from eval_scoring import score_extraction
         score = score_extraction(["alpha"], ["alpha", "beta"])

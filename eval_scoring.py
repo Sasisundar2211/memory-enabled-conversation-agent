@@ -48,7 +48,14 @@ def score_extraction(predictions, expected_keywords):
                 owners[label_index] = prediction
                 return True
         return False
-    for i in range(len(predictions)):
+    seen_predictions = set()
+    for i, fact in enumerate(predictions):
+        if not isinstance(fact, str):
+            continue
+        normalized = " ".join(fact.casefold().split())
+        if normalized in seen_predictions:
+            continue
+        seen_predictions.add(normalized)
         assign(i, set())
     return ExtractionScore(len(owners), len(predictions), len(labels), valid)
 

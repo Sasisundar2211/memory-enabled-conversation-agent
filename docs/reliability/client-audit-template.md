@@ -7,4 +7,4 @@ This is a sample service outline, not a completed customer engagement.
 5. Reproduce one meaningful failure, propose and implement approved fix, rerun same corpus. Report true positives, false passes, false rejects, exact-case counts, p50/p95 where sample size supports them, and cost per run.
 6. Deliver findings, limitations, reproduction commands, patch/PR and tests. Agree on risk acceptance and CI ownership. Never merge or publish customer data without approval.
 
-Pilot scope proposal: one workflow, ten fixtures, one reproducible defect, one report. Proposed validation price ₹15,000–30,000; monthly regression support ₹8,000–15,000. Pricing is a hypothesis and no customer has purchased it.
+Pilot scope proposal: one workflow, ten fixtures, one reproducible defect, one report. Quote pricing in a separate proposal after confirming scope.

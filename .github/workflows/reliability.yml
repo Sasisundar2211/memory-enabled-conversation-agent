@@ -17,3 +17,6 @@ jobs:
       - run: python eval_memory.py
       - run: python audit_reliability.py --check > /tmp/audit.md
       - run: diff -u docs/reliability/sample-audit.md /tmp/audit.md
+      - run: python -m pip install playwright==1.62.0
+      - run: python -m playwright install --with-deps chromium
+      - run: python scripts/verify_audit_browser.py
