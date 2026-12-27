@@ -1,0 +1,75 @@
+{
+  "project": "Memory-enabled conversation agent",
+  "branchName": "reliability-audit-v1",
+  "description": "First fixed-scope reliability audit using a reproducible extraction scoring bug. Existing branch; do not merge automatically.",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Freeze audit intent and demonstrate red regressions",
+      "description": "As an AI team, I want evidence of the existing gate's false passes before changing it.",
+      "acceptanceCriteria": [
+        "One-page PRD names buyer, scope, non-goals and verifiable acceptance criteria",
+        "Missing expected fact and zero-prediction regressions fail against unchanged baseline"
+      ],
+      "priority": 1,
+      "passes": true,
+      "notes": "Remote spec commit 25106df; 2/2 red with baseline reasons."
+    },
+    {
+      "id": "US-002",
+      "title": "Correct one-to-one extraction scoring",
+      "description": "As a release owner, I want incomplete and duplicated predictions rejected instead of silently passing.",
+      "acceptanceCriteria": [
+        "One-to-one assignment preserves distinct prediction and expected denominators",
+        "Ten independently labeled synthetic cases produce 10/10 expected corrected verdicts",
+        "Zero predictions report precision N/A; regression tests and Python syntax checks pass",
+        "Existing 20 offline scenarios still execute"
+      ],
+      "priority": 2,
+      "passes": true,
+      "notes": "Local exact-tree review passed 33/33 unit tests; old 7/10, corrected 10/10, no live inference."
+    },
+    {
+      "id": "US-003",
+      "title": "Produce reproducible sample and client audit outline",
+      "description": "As a technical buyer, I want a readable report and repeatable reproduction steps.",
+      "acceptanceCriteria": [
+        "CLI exports Markdown and HTML and exits nonzero on corrected mismatch",
+        "Generated Markdown matches committed sample",
+        "Report clearly marks synthetic scoring and unavailable provider latency/cost",
+        "Client template specifies approved ground truth, pre/post evidence and release review"
+      ],
+      "priority": 3,
+      "passes": true,
+      "notes": "CLI subprocess tests and deterministic report comparison passed. No claim of customer engagement."
+    },
+    {
+      "id": "US-004",
+      "title": "Verify the report in a real browser",
+      "description": "As a buyer, I want the exported HTML to render its actual verdicts.",
+      "acceptanceCriteria": [
+        "Browser displays ten case rows and 7/10 vs 10/10",
+        "Missing-fact row shows expected REJECT, old PASS, corrected REJECT",
+        "Reload remains correct and console/page errors are zero",
+        "Verify in browser using Playwright or a compatible browser skill"
+      ],
+      "priority": 4,
+      "passes": false,
+      "notes": "Browser verifier implemented. Local Chromium missing; download blocked with HTTP 403. CI must run browser test."
+    },
+    {
+      "id": "US-005",
+      "title": "Review and verify PR CI",
+      "description": "As the product owner, I want exact reviewed code and green checks before deciding to merge.",
+      "acceptanceCriteria": [
+        "Detached review worktree reruns tests and checks diff against PRD",
+        "Remote tree matches reviewed local tree",
+        "Draft PR open and current-head GitHub Actions checks pass including browser",
+        "Human retains merge decision"
+      ],
+      "priority": 5,
+      "passes": false,
+      "notes": "PR #1 open; GitHub Actions pending. No automatic merge. no-mistakes CLI not available; equivalent gates run explicitly."
+    }
+  ]
+}

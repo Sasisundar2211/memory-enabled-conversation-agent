@@ -1,0 +1,8 @@
+# Reliability audit v1 — append-only progress
+# Ralph-compatible tracking added after initial implementation at owner's request.
+- 2026-12-28 | US-001 | PRD and two failing regression tests committed first; baseline source pinned to 5ab3565.
+- 2026-12-28 | US-002 | Implemented one-to-one matching and undefined-ratio handling. Review reproduced another false pass for identical combined predictions and fixed it. 33/33 offline tests pass.
+- 2026-12-28 | US-003 | Ten synthetic scorer cases: legacy 7/10, corrected 10/10. Markdown and HTML exports tested via CLI; report exactly reproducible. No live model quality or cost claims.
+- 2026-12-28 | US-004 | Playwright browser script ready. Local executable unavailable; browser download returned HTTP 403; not marked complete.
+- 2026-12-28 | US-005 | Draft PR #1 opened on reliability-audit-v1. Await exact-head CI/browser result. No merge.
+- Runtime note: this checkout has no authenticated Amp or Claude Code CLI, and no no-mistakes binary. Use Ralph-format stories and sequential verification manually; never claim the autonomous runner executed. Keep story passes false until evidence exists.
